@@ -4,6 +4,9 @@ server:
 spring:
   application:
     name: pomodoro408-backend
+  jackson:
+    deserialization:
+      accept-float-as-int: false
   datasource:
     url: ${SPRING_DATASOURCE_URL:jdbc:sqlite:./pomodoro408.db}
     driver-class-name: org.sqlite.JDBC

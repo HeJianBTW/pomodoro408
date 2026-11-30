@@ -17,7 +17,7 @@
   - 领域枚举、`UtcTime`（24 字符固定宽度 UTC 毫秒）、`PatchField<T>` 三态包装、统一错误响应与错误码映射
   - 测试：迁移、SQLite PRAGMA、鉴权（`/actuator/health` 200、`/api/v1/ping` 401/200、`/mcp` 无/错 Token 401）、非测试 profile 空 Token 启动失败
 
-- [ ] **T02：后端 Repository 与任务/学习记录 REST CRUD**
+- [x] **T02：后端 Repository 与任务/学习记录 REST CRUD**
   - `SyncSequenceRepository`、`StudyTaskRepository`、`StudySessionRepository`（`JdbcClient`）
   - `StudyTaskService`、`StudySessionService`（校验、任务自动贡献计数规则、软删除墓碑语义）
   - `StudyTaskController`（`/api/v1/tasks` 排序与 CRUD）、`StudySessionController`（`/api/v1/sessions` 稳定排序、分页、过滤与 CRUD）
