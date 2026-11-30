@@ -1,0 +1,178 @@
+import Foundation
+
+public struct PendingTaskSnapshot: Equatable, Sendable {
+    public var dto: StudyTaskDTO
+    public var localRevision: Int
+
+    public init(dto: StudyTaskDTO, localRevision: Int) {
+        self.dto = dto
+        self.localRevision = localRevision
+    }
+}
+
+public struct PendingSessionSnapshot: Equatable, Sendable {
+    public var dto: StudySessionDTO
+    public var localRevision: Int
+
+    public init(dto: StudySessionDTO, localRevision: Int) {
+        self.dto = dto
+        self.localRevision = localRevision
+    }
+}
+
+public struct LocalSyncSnapshot: Equatable, Sendable {
+    public var lastSyncSeq: Int64
+    public var pendingTasks: [PendingTaskSnapshot]
+    public var pendingSessions: [PendingSessionSnapshot]
+
+    public init(
+        lastSyncSeq: Int64,
+        pendingTasks: [PendingTaskSnapshot],
+        pendingSessions: [PendingSessionSnapshot]
+    ) {
+        self.lastSyncSeq = lastSyncSeq
+        self.pendingTasks = pendingTasks
+        self.pendingSessions = pendingSessions
+    }
+}
+
+public struct SyncApplyPayload: Equatable, Sendable {
+    public var uploadedTaskRevisions: [String: Int]
+    public var uploadedSessionRevisions: [String: Int]
+    public var response: SyncResponseDTO
+
+    public init(
+        uploadedTaskRevisions: [String: Int],
+        uploadedSessionRevisions: [String: Int],
+        response: SyncResponseDTO
+    ) {
+        self.uploadedTaskRevisions = uploadedTaskRevisions
+        self.uploadedSessionRevisions = uploadedSessionRevisions
+        self.response = response
+    }
+}
+
+public protocol SyncLocalStore: Sendable {
+    func loadSyncSnapshot() async throws -> LocalSyncSnapshot
+    func applySyncResult(_ payload: SyncApplyPayload) async throws
+    func markSyncFailure(
+        taskRevisions: [String: Int],
+        sessionRevisions: [String: Int],
+        message: String,
+        isClientError: Bool
+    ) async throws
+}
+
+public enum SyncOutcome: Equatable, Sendable {
+    case alreadyInFlight
+    case synced(SyncResponseDTO)
+    case unauthorized(String)
+    case clientError(statusCode: Int, code: String?, message: String)
+    case retryableError(String)
+}
+
+public actor SyncEngine {
+    private let transport: any SyncTransport
+    private let store: any SyncLocalStore
+    private var inFlight = false
+
+    public init(transport: any SyncTransport, store: any SyncLocalStore) {
+        self.transport = transport
+        self.store = store
+    }
+
+    public func syncNow(baseURL: URL, token: String) async throws -> SyncOutcome {
+        guard !inFlight else {
+            return .alreadyInFlight
+        }
+        inFlight = true
+        defer { inFlight = false }
+
+        let snapshot = try await store.loadSyncSnapshot()
+        let taskRevisions = Dictionary(
+            uniqueKeysWithValues: snapshot.pendingTasks.map { ($0.dto.id, $0.localRevision) }
+        )
+        let sessionRevisions = Dictionary(
+            uniqueKeysWithValues: snapshot.pendingSessions.map { ($0.dto.id, $0.localRevision) }
+        )
+
+        let request = SyncRequestDTO(
+            lastSyncSeq: snapshot.lastSyncSeq,
+            tasks: snapshot.pendingTasks.map { SyncTaskUploadDTO(from: $0.dto) },
+            sessions: snapshot.pendingSessions.map { SyncSessionUploadDTO(from: $0.dto) }
+        )
+
+        do {
+            let response = try await transport.sync(baseURL: baseURL, token: token, request: request)
+            let payload = SyncApplyPayload(
+                uploadedTaskRevisions: taskRevisions,
+                uploadedSessionRevisions: sessionRevisions,
+                response: response
+            )
+            try await store.applySyncResult(payload)
+            return .synced(response)
+        } catch let err as SyncTransportError {
+            switch err {
+            case .unauthorized(let msg):
+                // Token error is transient config issue; keep records PENDING so fixing token retries them
+                try await store.markSyncFailure(
+                    taskRevisions: [:],
+                    sessionRevisions: [:],
+                    message: msg,
+                    isClientError: false
+                )
+                return .unauthorized(msg)
+            case .clientError(let status, let code, let msg, let details):
+                if code == "SYNC_ITEM_ERROR",
+                   let entityType = details["entityType"],
+                   let failedId = details["id"] {
+                    let failedTasks = entityType == "task"
+                        ? taskRevisions.filter { $0.key == failedId }
+                        : [:]
+                    let failedSessions = entityType == "session"
+                        ? sessionRevisions.filter { $0.key == failedId }
+                        : [:]
+                    if !failedTasks.isEmpty || !failedSessions.isEmpty {
+                        try await store.markSyncFailure(
+                            taskRevisions: failedTasks,
+                            sessionRevisions: failedSessions,
+                            message: msg,
+                            isClientError: true
+                        )
+                    } else {
+                        try await store.markSyncFailure(
+                            taskRevisions: taskRevisions,
+                            sessionRevisions: sessionRevisions,
+                            message: msg,
+                            isClientError: true
+                        )
+                    }
+                } else {
+                    try await store.markSyncFailure(
+                        taskRevisions: taskRevisions,
+                        sessionRevisions: sessionRevisions,
+                        message: msg,
+                        isClientError: true
+                    )
+                }
+                return .clientError(statusCode: status, code: code, message: msg)
+            case .serverError(_, let msg):
+                try await store.markSyncFailure(
+                    taskRevisions: taskRevisions,
+                    sessionRevisions: sessionRevisions,
+                    message: msg,
+                    isClientError: false
+                )
+                return .retryableError(msg)
+            case .networkUnavailable(let msg), .decodingError(let msg), .invalidURL(let msg):
+                try await store.markSyncFailure(
+                    taskRevisions: taskRevisions,
+                    sessionRevisions: sessionRevisions,
+                    message: msg,
+                    isClientError: false
+                )
+                return .retryableError(msg)
+            }
+        }
+    }
+}

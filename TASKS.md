@@ -40,7 +40,7 @@
   - 注册只读 Resource `pomodoro408://subjects`
   - 测试：真实 HTTP 客户端完整走通 `initialize` → `notifications/initialized` → `tools/list` → 全部 9 个 Tool 读写/幂等/错误 → `resources/list` 与 `resources/read`
 
-- [ ] **T06：iOS 核心包 `Pomodoro408Core` 与单元测试**
+- [x] **T06：iOS 核心包 `Pomodoro408Core` 与单元测试**
   - `ios/Pomodoro408Core/Package.swift`（纯 Foundation）
   - `Models/`（科目、DTO、24 字符 UTC 毫秒编解码）
   - `Timer/`（`ActiveTimerState` 与可注入时钟状态机：暂停/恢复/跨夜到期/暂停中重启/墙钟回拨/同 `sessionId` 幂等结算）
