@@ -31,6 +31,12 @@ xcodegen generate
 xcodebuild -project Pomodoro408.xcodeproj -scheme Pomodoro408App -destination 'generic/platform=iOS Simulator' build
 ```
 
+### 云端自动打包无签名 `.ipa`（GitHub Actions，无需本机 Xcode）
+1. 将仓库推送到 GitHub（支持私有仓库）。
+2. 在 GitHub 仓库的 **Actions → Build iOS Unsigned IPA** 中触发运行（默认 `Release` 强制 HTTPS；若需局域网 `http://` 联调可选 `Debug`）。
+3. 构建完成后从 Artifacts 下载 `Pomodoro408-Release-unsigned.ipa`（或 `Debug` 版）。
+4. 使用 **Sideloadly / AltStore / SideStore / TrollStore** 重签安装到 iPhone。
+
 ## VPS Docker 部署
 
 1. 复制环境变量模板并填入高强度随机 `APP_API_TOKEN`：

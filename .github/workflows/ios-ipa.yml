@@ -1,0 +1,74 @@
+name: Build iOS Unsigned IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      configuration:
+        description: "Build configuration (Release enforces HTTPS; Debug allows LAN HTTP)"
+        required: true
+        default: "Release"
+        type: choice
+        options:
+          - Release
+          - Debug
+  push:
+    branches:
+      - main
+    paths:
+      - "ios/**"
+      - ".github/workflows/ios-ipa.yml"
+
+jobs:
+  build-ipa:
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run Pomodoro408Core tests
+        working-directory: ios/Pomodoro408Core
+        run: swift test
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: ios
+        run: xcodegen generate
+
+      - name: Build unsigned iOS app
+        working-directory: ios
+        env:
+          BUILD_CONFIG: ${{ inputs.configuration || 'Release' }}
+        run: |
+          xcodebuild build \
+            -project Pomodoro408.xcodeproj \
+            -scheme Pomodoro408App \
+            -configuration "$BUILD_CONFIG" \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            AD_HOC_CODE_SIGNING_ALLOWED=YES
+
+      - name: Package unsigned IPA
+        working-directory: ios
+        env:
+          BUILD_CONFIG: ${{ inputs.configuration || 'Release' }}
+        run: |
+          APP_PATH="build/Build/Products/${BUILD_CONFIG}-iphoneos/Pomodoro408App.app"
+          test -d "$APP_PATH"
+          test -d "$APP_PATH/PlugIns/Pomodoro408Widgets.appex"
+          rm -rf Payload "Pomodoro408-${BUILD_CONFIG}-unsigned.ipa"
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/
+          zip -r -q "Pomodoro408-${BUILD_CONFIG}-unsigned.ipa" Payload
+          ls -lh "Pomodoro408-${BUILD_CONFIG}-unsigned.ipa"
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Pomodoro408-${{ inputs.configuration || 'Release' }}-unsigned-ipa
+          path: ios/Pomodoro408-*-unsigned.ipa
+          retention-days: 30
