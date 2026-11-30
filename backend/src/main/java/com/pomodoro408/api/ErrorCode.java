@@ -1,0 +1,12 @@
+package com.pomodoro408.api;
+
+public enum ErrorCode {
+    VALIDATION_ERROR,
+    INVALID_TIMEZONE,
+    CLOCK_SKEW_TOO_LARGE,
+    SYNC_ITEM_ERROR,
+    UNAUTHORIZED,
+    NOT_FOUND,
+    IDEMPOTENCY_CONFLICT,
+    INTERNAL_ERROR
+}
