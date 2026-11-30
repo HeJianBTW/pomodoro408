@@ -48,7 +48,7 @@
   - `Stats/`（本地统计聚合、连续打卡天数、四科分布、每日趋势、中断率与任务自动计数）
   - 测试：`cd ios/Pomodoro408Core && swift test` 全部通过
 
-- [ ] **T07：iOS 应用、Live Activity 共享属性、Widget 扩展与 `ios/project.yml`**
+- [x] **T07：iOS 应用、Live Activity 共享属性、Widget 扩展与 `ios/project.yml`**
   - `ios/Shared/PomodoroActivityAttributes.swift`
   - `ios/Pomodoro408App/`（SwiftData 模型、Keychain、Live Activity 管理、同步协调、五大 Tab UI、Info.plist Debug ATS 与 Live Activities 配置）
   - `ios/Pomodoro408Widgets/`（锁屏与灵动岛 Live Activity 视图及 WidgetBundle）

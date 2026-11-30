@@ -1,0 +1,66 @@
+name: Pomodoro408
+options:
+  bundleIdPrefix: com.pomodoro408
+  deploymentTarget:
+    iOS: "17.0"
+  xcodeVersion: "16.0"
+
+packages:
+  Pomodoro408Core:
+    path: Pomodoro408Core
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+
+targets:
+  Pomodoro408App:
+    type: application
+    platform: iOS
+    sources:
+      - path: Pomodoro408App
+        excludes:
+          - "Info-Debug.plist"
+          - "Info-Release.plist"
+      - path: Shared/PomodoroActivityAttributes.swift
+    dependencies:
+      - package: Pomodoro408Core
+      - target: Pomodoro408Widgets
+        embed: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.pomodoro408.app
+        SUPPORTS_LIVE_ACTIVITIES: YES
+      configs:
+        Debug:
+          INFOPLIST_FILE: Pomodoro408App/Info-Debug.plist
+        Release:
+          INFOPLIST_FILE: Pomodoro408App/Info-Release.plist
+
+  Pomodoro408Widgets:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Pomodoro408Widgets
+        excludes:
+          - "Info.plist"
+      - path: Shared/PomodoroActivityAttributes.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.pomodoro408.app.widgets
+        INFOPLIST_FILE: Pomodoro408Widgets/Info.plist
+        SKIP_INSTALL: YES
+
+schemes:
+  Pomodoro408App:
+    build:
+      targets:
+        Pomodoro408App: all
+        Pomodoro408Widgets: all
+    run:
+      config: Debug
+    archive:
+      config: Release
