@@ -1,0 +1,16 @@
+services:
+  pomodoro408-backend:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    container_name: pomodoro408-backend
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      APP_API_TOKEN: ${APP_API_TOKEN:?APP_API_TOKEN must be set}
+      SPRING_DATASOURCE_URL: jdbc:sqlite:/data/pomodoro408.db
+      PORT: 8080
+      TZ: Asia/Shanghai
+    volumes:
+      - ./data:/data

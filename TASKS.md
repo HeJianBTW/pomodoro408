@@ -54,7 +54,7 @@
   - `ios/Pomodoro408Widgets/`（锁屏与灵动岛 Live Activity 视图及 WidgetBundle）
   - `ios/project.yml`（XcodeGen 声明 `Pomodoro408App`、`Pomodoro408Widgets`、`Pomodoro408Core` 及共享属性）
 
-- [ ] **T08：容器部署文件、环境变量样例与 README**
+- [x] **T08：容器部署文件、环境变量样例与 README**
   - `deploy/Dockerfile`（多阶段构建、Alpine JRE、非 root、`/data` 可写）
   - `deploy/docker-compose.yml`（`./data:/data`、`APP_API_TOKEN`、`127.0.0.1:8080`）
   - `.env.example`、`README.md`（含本地运行、测试、Docker 部署、Nginx/Caddy `/mcp` 反代、iOS 构建说明）
