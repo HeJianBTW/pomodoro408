@@ -23,7 +23,7 @@
   - `StudyTaskController`（`/api/v1/tasks` 排序与 CRUD）、`StudySessionController`（`/api/v1/sessions` 稳定排序、分页、过滤与 CRUD）
   - 测试：CRUD、同 `startedAt` 稳定翻页、PATCH 省略保留与显式 `null` 清空、任务计数自动增减、软删除 404
 
-- [ ] **T03：后端增量双向同步接口（`POST /api/v1/sync`）**
+- [x] **T03：后端增量双向同步接口（`POST /api/v1/sync`）**
   - `SyncService` 与 `SyncController`
   - 单事务先 `tasks` 后 `sessions`；快钟拦截（`+5m` → `400 CLOCK_SKEW_TOO_LARGE`）；单条错误 `400 SYNC_ITEM_ERROR`；软删除永久墓碑不复活；LWW 冲突返回服务端权威行；返回 `(lastSyncSeq, latestSyncSeq]` 变更与冲突权威行
   - 测试：`syncSeq` 同毫秒连续写、空拉取后立即写、重启继续拉取（临时文件库）、快钟拦截、墓碑不复活、LWW 冲突、双端离线同任务完成计数为 2、重传仍为 2 与软删除扣减为 1
