@@ -23,6 +23,8 @@ ios/*.xcodeproj/
 ios/*.xcworkspace/
 ios/DerivedData/
 *.xcuserstate
+*.ipa
+dist/
 
 # OS / IDE
 .DS_Store
