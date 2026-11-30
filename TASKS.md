@@ -35,7 +35,7 @@
   - `weakness`（近 `days` 天 1~365 四科时长、占比、平均单次时长、中断率、未完成与已逾期任务数、投入最少科目）
   - 测试：跨午夜、四科占比分母、中断率边界、非法时区、弱项报告
 
-- [ ] **T05：后端原生 Streamable HTTP MCP Server（9 Tools + 1 Resource）与真实 HTTP 握手验收**
+- [x] **T05：后端原生 Streamable HTTP MCP Server（9 Tools + 1 Resource）与真实 HTTP 握手验收**
   - 注册 9 个同步 `@Tool`（`get_study_summary`、`list_study_sessions`、`log_study_session`、`update_study_session`、`delete_study_session`、`list_study_tasks`、`create_study_task`、`update_study_task`、`get_subject_weakness_report`），实现 `log_study_session` 的 `clientRequestId` 幂等与 `IDEMPOTENCY_CONFLICT`
   - 注册只读 Resource `pomodoro408://subjects`
   - 测试：真实 HTTP 客户端完整走通 `initialize` → `notifications/initialized` → `tools/list` → 全部 9 个 Tool 读写/幂等/错误 → `resources/list` 与 `resources/read`

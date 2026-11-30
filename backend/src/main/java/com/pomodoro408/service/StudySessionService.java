@@ -9,13 +9,16 @@ import com.pomodoro408.domain.SessionStatus;
 import com.pomodoro408.domain.StudySessionDto;
 import com.pomodoro408.domain.Subject;
 import com.pomodoro408.domain.UtcTime;
+import com.pomodoro408.repository.McpIdempotencyRepository;
 import com.pomodoro408.repository.StudySessionRepository;
 import com.pomodoro408.repository.StudyTaskRepository;
 import com.pomodoro408.repository.SyncSequenceRepository;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -26,18 +29,22 @@ import org.springframework.transaction.annotation.Transactional;
 public class StudySessionService {
 
     private static final Logger log = LoggerFactory.getLogger(StudySessionService.class);
+    private static final int MAX_ACTUAL_MINUTES = Integer.MAX_VALUE / 60;
 
     private final StudySessionRepository sessionRepository;
     private final StudyTaskRepository taskRepository;
     private final SyncSequenceRepository syncSequenceRepository;
+    private final McpIdempotencyRepository idempotencyRepository;
 
     public StudySessionService(
             StudySessionRepository sessionRepository,
             StudyTaskRepository taskRepository,
-            SyncSequenceRepository syncSequenceRepository) {
+            SyncSequenceRepository syncSequenceRepository,
+            McpIdempotencyRepository idempotencyRepository) {
         this.sessionRepository = sessionRepository;
         this.taskRepository = taskRepository;
         this.syncSequenceRepository = syncSequenceRepository;
+        this.idempotencyRepository = idempotencyRepository;
     }
 
     public SessionPage listSessions(
@@ -266,6 +273,145 @@ public class StudySessionService {
                 now);
         sessionRepository.update(deleted);
         log.info("Soft-deleted study session id={} syncSeq={}", validId, seq);
+    }
+
+    @Transactional
+    public StudySessionDto logMcpSession(
+            Subject subject,
+            Integer actualMinutes,
+            String startedAtStr,
+            String topicTagRaw,
+            String taskIdRaw,
+            String noteRaw,
+            String clientRequestIdRaw) {
+        if (subject == null) {
+            throw ApiException.validation("subject is required");
+        }
+        if (actualMinutes == null || actualMinutes < 1 || actualMinutes > MAX_ACTUAL_MINUTES) {
+            throw ApiException.validation("actualMinutes must be between 1 and " + MAX_ACTUAL_MINUTES);
+        }
+        String topicTag = DomainValidator.optionalText(topicTagRaw, "topicTag", 64);
+        String taskId = DomainValidator.optionalUuid(taskIdRaw, "taskId");
+        String note = DomainValidator.optionalText(noteRaw, "note", 500);
+        int actualSeconds = actualMinutes * 60;
+
+        boolean hasClientRequestId = clientRequestIdRaw != null;
+        String id = hasClientRequestId
+                ? DomainValidator.requireUuid(clientRequestIdRaw, "clientRequestId")
+                : UUID.randomUUID().toString();
+
+        String explicitStarted = null;
+        Instant explicitStartedInstant = null;
+        if (startedAtStr != null) {
+            explicitStartedInstant = DomainValidator.parseUtc(startedAtStr, "startedAt");
+            explicitStarted = UtcTime.format(explicitStartedInstant);
+        }
+
+        String fingerprint = buildMcpFingerprint(subject, actualMinutes, explicitStarted, topicTag, taskId, note);
+
+        Optional<StudySessionDto> existingOpt = sessionRepository.findById(id);
+        if (existingOpt.isPresent()) {
+            StudySessionDto existing = existingOpt.get();
+            if (existing.deletedAt() != null) {
+                throw ApiException.idempotencyConflict(
+                        "Cannot replay soft-deleted session for clientRequestId: " + id);
+            }
+            Optional<String> storedFingerprint = idempotencyRepository.findFingerprint(id);
+            if (storedFingerprint.isEmpty() || !storedFingerprint.get().equals(fingerprint)) {
+                throw ApiException.idempotencyConflict(
+                        "Parameters differ for existing clientRequestId: " + id);
+            }
+            return existing;
+        }
+
+        Instant started = explicitStartedInstant != null
+                ? explicitStartedInstant
+                : Instant.now().truncatedTo(ChronoUnit.MILLIS).minusSeconds(actualSeconds);
+        String formattedStarted = DomainValidator.formatUtc(started, "startedAt");
+        String formattedEnded = DomainValidator.formatUtc(started.plusSeconds(actualSeconds), "endedAt");
+
+        validateTaskReference(taskId);
+        String now = UtcTime.nowString();
+        long seq = syncSequenceRepository.nextSeq();
+        StudySessionDto row = new StudySessionDto(
+                id,
+                subject,
+                topicTag,
+                taskId,
+                SessionMode.POMODORO,
+                SessionStatus.MANUAL,
+                0,
+                actualSeconds,
+                formattedStarted,
+                formattedEnded,
+                null,
+                note,
+                SessionSource.MCP,
+                now,
+                now,
+                seq,
+                null);
+        sessionRepository.insert(row);
+        if (hasClientRequestId) {
+            idempotencyRepository.insert(id, fingerprint, now);
+        }
+        log.info("Logged MCP study session id={} subject={} actualSeconds={} syncSeq={}", id, subject, actualSeconds, seq);
+        return row;
+    }
+
+    @Transactional
+    public StudySessionDto updateMcpSession(
+            String id, Subject subject, String topicTag, Integer actualMinutes, String note) {
+        String validId = DomainValidator.requireUuid(id, "id");
+        StudySessionDto existing = sessionRepository
+                .findActiveById(validId)
+                .orElseThrow(() -> ApiException.notFound("Session not found: " + validId));
+
+        PatchField<Integer> actualSecondsField = PatchField.absent();
+        PatchField<String> endedAtField = PatchField.absent();
+        if (actualMinutes != null) {
+            if (actualMinutes < 1 || actualMinutes > MAX_ACTUAL_MINUTES) {
+                throw ApiException.validation("actualMinutes must be between 1 and " + MAX_ACTUAL_MINUTES);
+            }
+            int newSeconds = actualMinutes * 60;
+            Instant newEnd = UtcTime.parse(existing.startedAt()).plusSeconds(newSeconds);
+            actualSecondsField = PatchField.of(newSeconds);
+            endedAtField = PatchField.of(DomainValidator.formatUtc(newEnd, "endedAt"));
+        }
+
+        return patchSession(
+                validId,
+                new PatchSessionCommand(
+                        subject == null ? PatchField.absent() : PatchField.of(subject),
+                        topicTag == null ? PatchField.absent() : PatchField.of(topicTag),
+                        PatchField.absent(),
+                        PatchField.absent(),
+                        PatchField.absent(),
+                        PatchField.absent(),
+                        actualSecondsField,
+                        PatchField.absent(),
+                        endedAtField,
+                        PatchField.absent(),
+                        note == null ? PatchField.absent() : PatchField.of(note)));
+    }
+
+    private String buildMcpFingerprint(
+            Subject subject,
+            int actualMinutes,
+            String explicitStarted,
+            String topicTag,
+            String taskId,
+            String note) {
+        return subject.name()
+                + "|" + actualMinutes
+                + "|" + encodePart(explicitStarted)
+                + "|" + encodePart(topicTag)
+                + "|" + encodePart(taskId)
+                + "|" + encodePart(note);
+    }
+
+    private String encodePart(String value) {
+        return value == null ? "<null>" : value.length() + ":" + value;
     }
 
     public void validatePlannedMinutes(SessionMode mode, SessionStatus status, int plannedMinutes) {

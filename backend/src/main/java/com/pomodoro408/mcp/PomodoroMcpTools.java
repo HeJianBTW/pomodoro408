@@ -1,0 +1,201 @@
+package com.pomodoro408.mcp;
+
+import com.pomodoro408.api.ApiException;
+import com.pomodoro408.domain.PatchField;
+import com.pomodoro408.domain.SessionStatus;
+import com.pomodoro408.domain.StudySessionDto;
+import com.pomodoro408.domain.StudyTaskDto;
+import com.pomodoro408.domain.Subject;
+import com.pomodoro408.domain.TaskStatus;
+import com.pomodoro408.service.StatsService;
+import com.pomodoro408.service.StatsService.StudySummary;
+import com.pomodoro408.service.StatsService.WeaknessReport;
+import com.pomodoro408.service.StudySessionService;
+import com.pomodoro408.service.StudySessionService.SessionPage;
+import com.pomodoro408.service.StudyTaskService;
+import com.pomodoro408.service.StudyTaskService.CreateTaskCommand;
+import com.pomodoro408.service.StudyTaskService.PatchTaskCommand;
+import java.util.List;
+import java.util.Map;
+import java.util.function.Supplier;
+import org.springframework.ai.tool.annotation.Tool;
+import org.springframework.ai.tool.annotation.ToolParam;
+import org.springframework.stereotype.Component;
+
+@Component
+public class PomodoroMcpTools {
+
+    private final StatsService statsService;
+    private final StudySessionService sessionService;
+    private final StudyTaskService taskService;
+
+    public PomodoroMcpTools(
+            StatsService statsService,
+            StudySessionService sessionService,
+            StudyTaskService taskService) {
+        this.statsService = statsService;
+        this.sessionService = sessionService;
+        this.taskService = taskService;
+    }
+
+    @Tool(name = "get_study_summary", description = "Get 408 study summary statistics for a local date range.")
+    public StudySummary getStudySummary(
+            @ToolParam(required = false, description = "Start date yyyy-MM-dd, defaults to today") String fromDate,
+            @ToolParam(required = false, description = "End date yyyy-MM-dd, defaults to today") String toDate,
+            @ToolParam(required = false, description = "IANA timezone, defaults to Asia/Shanghai") String timezone) {
+        return execute(() -> statsService.getSummary(fromDate, toDate, timezone));
+    }
+
+    @Tool(name = "list_study_sessions", description = "List non-deleted 408 study sessions ordered by startedAt DESC, id ASC.")
+    public SessionPage listStudySessions(
+            @ToolParam(required = false, description = "Subject filter: DS, CO, OS, CN, GENERAL") String subject,
+            @ToolParam(required = false, description = "Status filter: COMPLETED, INTERRUPTED, MANUAL") String status,
+            @ToolParam(required = false, description = "Start date yyyy-MM-dd") String fromDate,
+            @ToolParam(required = false, description = "End date yyyy-MM-dd") String toDate,
+            @ToolParam(required = false, description = "Page size 1..100, default 20") Integer limit,
+            @ToolParam(required = false, description = "Page offset >= 0, default 0") Integer offset) {
+        return execute(() -> sessionService.listSessions(
+                parseEnum(Subject.class, subject, "subject"),
+                parseEnum(SessionStatus.class, status, "status"),
+                fromDate,
+                toDate,
+                null,
+                limit == null ? 20 : limit,
+                offset == null ? 0 : offset));
+    }
+
+    @Tool(name = "log_study_session", description = "Manually log a 408 study session with optional clientRequestId idempotency.")
+    public StudySessionDto logStudySession(
+            @ToolParam(required = true, description = "Subject: DS, CO, OS, CN, GENERAL") String subject,
+            @ToolParam(required = true, description = "Actual study minutes >= 1") Integer actualMinutes,
+            @ToolParam(required = false, description = "Start UTC timestamp yyyy-MM-dd'T'HH:mm:ss.SSS'Z'") String startedAt,
+            @ToolParam(required = false, description = "Topic tag <= 64 chars") String topicTag,
+            @ToolParam(required = false, description = "Associated task UUID") String taskId,
+            @ToolParam(required = false, description = "Study note <= 500 chars") String note,
+            @ToolParam(required = false, description = "Idempotency UUID used as session id") String clientRequestId) {
+        return execute(() -> sessionService.logMcpSession(
+                parseRequiredEnum(Subject.class, subject, "subject"),
+                actualMinutes,
+                startedAt,
+                topicTag,
+                taskId,
+                note,
+                clientRequestId));
+    }
+
+    @Tool(name = "update_study_session", description = "Update fields of an existing non-deleted study session.")
+    public StudySessionDto updateStudySession(
+            @ToolParam(required = true, description = "Session UUID") String id,
+            @ToolParam(required = false, description = "Subject: DS, CO, OS, CN, GENERAL") String subject,
+            @ToolParam(required = false, description = "Topic tag <= 64 chars") String topicTag,
+            @ToolParam(required = false, description = "Actual study minutes >= 1") Integer actualMinutes,
+            @ToolParam(required = false, description = "Study note <= 500 chars") String note) {
+        return execute(() -> sessionService.updateMcpSession(
+                id,
+                subject == null ? null : parseRequiredEnum(Subject.class, subject, "subject"),
+                topicTag,
+                actualMinutes,
+                note));
+    }
+
+    @Tool(name = "delete_study_session", description = "Soft-delete a study session by UUID.")
+    public Map<String, Object> deleteStudySession(
+            @ToolParam(required = true, description = "Session UUID") String id) {
+        return execute(() -> {
+            sessionService.deleteSession(id);
+            return Map.of("deleted", true, "id", id);
+        });
+    }
+
+    @Tool(name = "list_study_tasks", description = "List non-deleted 408 study tasks with live completedPomodoros.")
+    public List<StudyTaskDto> listStudyTasks(
+            @ToolParam(required = false, description = "Subject filter: DS, CO, OS, CN, GENERAL") String subject,
+            @ToolParam(required = false, description = "Status filter: TODO, IN_PROGRESS, DONE") String status) {
+        return execute(() -> taskService.listTasks(
+                parseEnum(Subject.class, subject, "subject"),
+                parseEnum(TaskStatus.class, status, "status")));
+    }
+
+    @Tool(name = "create_study_task", description = "Create a new 408 study task.")
+    public StudyTaskDto createStudyTask(
+            @ToolParam(required = true, description = "Task title 1..120 chars") String title,
+            @ToolParam(required = true, description = "Subject: DS, CO, OS, CN, GENERAL") String subject,
+            @ToolParam(required = false, description = "Topic tag <= 64 chars") String topicTag,
+            @ToolParam(required = false, description = "Estimated pomodoros >= 0, default 1") Integer estimatedPomodoros,
+            @ToolParam(required = false, description = "Due date yyyy-MM-dd") String dueDate,
+            @ToolParam(required = false, description = "Task note <= 500 chars") String note) {
+        return execute(() -> taskService.createTask(new CreateTaskCommand(
+                null,
+                title,
+                parseRequiredEnum(Subject.class, subject, "subject"),
+                topicTag,
+                TaskStatus.TODO,
+                estimatedPomodoros == null ? 1 : estimatedPomodoros,
+                0,
+                dueDate,
+                note)));
+    }
+
+    @Tool(name = "update_study_task", description = "Update or soft-delete an existing 408 study task.")
+    public Object updateStudyTask(
+            @ToolParam(required = true, description = "Task UUID") String id,
+            @ToolParam(required = false, description = "Task title 1..120 chars") String title,
+            @ToolParam(required = false, description = "Subject: DS, CO, OS, CN, GENERAL") String subject,
+            @ToolParam(required = false, description = "Topic tag <= 64 chars") String topicTag,
+            @ToolParam(required = false, description = "Status: TODO, IN_PROGRESS, DONE") String status,
+            @ToolParam(required = false, description = "Estimated pomodoros >= 0") Integer estimatedPomodoros,
+            @ToolParam(required = false, description = "Manual pomodoro adjustment (signed integer)") Integer manualPomodoroAdjustment,
+            @ToolParam(required = false, description = "Due date yyyy-MM-dd") String dueDate,
+            @ToolParam(required = false, description = "Task note <= 500 chars") String note,
+            @ToolParam(required = false, description = "Set true to soft-delete the task") Boolean deleted) {
+        return execute(() -> {
+            if (Boolean.TRUE.equals(deleted)) {
+                taskService.deleteTask(id);
+                return Map.of("deleted", true, "id", id);
+            }
+            PatchTaskCommand cmd = new PatchTaskCommand(
+                    title == null ? PatchField.absent() : PatchField.of(title),
+                    subject == null ? PatchField.absent() : PatchField.of(parseRequiredEnum(Subject.class, subject, "subject")),
+                    topicTag == null ? PatchField.absent() : PatchField.of(topicTag),
+                    status == null ? PatchField.absent() : PatchField.of(parseRequiredEnum(TaskStatus.class, status, "status")),
+                    estimatedPomodoros == null ? PatchField.absent() : PatchField.of(estimatedPomodoros),
+                    manualPomodoroAdjustment == null ? PatchField.absent() : PatchField.of(manualPomodoroAdjustment),
+                    dueDate == null ? PatchField.absent() : PatchField.of(dueDate),
+                    note == null ? PatchField.absent() : PatchField.of(note));
+            return taskService.patchTask(id, cmd);
+        });
+    }
+
+    @Tool(name = "get_subject_weakness_report", description = "Analyze 408 core subject study time, interrupt rate, overdue tasks, and weakest subject.")
+    public WeaknessReport getSubjectWeaknessReport(
+            @ToolParam(required = false, description = "Lookback days 1..365, default 14") Integer days,
+            @ToolParam(required = false, description = "IANA timezone, defaults to Asia/Shanghai") String timezone) {
+        return execute(() -> statsService.getWeaknessReport(days, timezone));
+    }
+
+    private <T> T execute(Supplier<T> action) {
+        try {
+            return action.get();
+        } catch (ApiException ex) {
+            throw new IllegalArgumentException(ex.getCode().name() + ": " + ex.getMessage(), ex);
+        }
+    }
+
+    private <E extends Enum<E>> E parseEnum(Class<E> enumType, String raw, String fieldName) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        return parseRequiredEnum(enumType, raw, fieldName);
+    }
+
+    private <E extends Enum<E>> E parseRequiredEnum(Class<E> enumType, String raw, String fieldName) {
+        if (raw == null || raw.isBlank()) {
+            throw ApiException.validation(fieldName + " is required");
+        }
+        try {
+            return Enum.valueOf(enumType, raw.trim());
+        } catch (IllegalArgumentException ex) {
+            throw ApiException.validation("Invalid " + fieldName + ": " + raw);
+        }
+    }
+}

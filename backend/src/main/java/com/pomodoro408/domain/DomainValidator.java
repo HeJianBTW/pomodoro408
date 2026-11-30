@@ -85,6 +85,14 @@ public final class DomainValidator {
         }
     }
 
+    public static String formatUtc(Instant instant, String fieldName) {
+        try {
+            return UtcTime.format(instant);
+        } catch (IllegalArgumentException ex) {
+            throw ApiException.validation(fieldName + ": " + ex.getMessage());
+        }
+    }
+
     public static ZoneId parseTimezone(String timezone) {
         String tz = (timezone == null || timezone.isBlank()) ? DEFAULT_TIMEZONE : timezone;
         if (!ZoneId.getAvailableZoneIds().contains(tz)) {
