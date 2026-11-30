@@ -87,11 +87,10 @@ public final class DomainValidator {
 
     public static ZoneId parseTimezone(String timezone) {
         String tz = (timezone == null || timezone.isBlank()) ? DEFAULT_TIMEZONE : timezone;
-        try {
-            return ZoneId.of(tz);
-        } catch (Exception ex) {
+        if (!ZoneId.getAvailableZoneIds().contains(tz)) {
             throw ApiException.invalidTimezone(tz);
         }
+        return ZoneId.of(tz);
     }
 
     public static String startOfDayUtc(LocalDate date, ZoneId zone) {

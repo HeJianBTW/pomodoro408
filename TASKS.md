@@ -28,7 +28,7 @@
   - 单事务先 `tasks` 后 `sessions`；快钟拦截（`+5m` → `400 CLOCK_SKEW_TOO_LARGE`）；单条错误 `400 SYNC_ITEM_ERROR`；软删除永久墓碑不复活；LWW 冲突返回服务端权威行；返回 `(lastSyncSeq, latestSyncSeq]` 变更与冲突权威行
   - 测试：`syncSeq` 同毫秒连续写、空拉取后立即写、重启继续拉取（临时文件库）、快钟拦截、墓碑不复活、LWW 冲突、双端离线同任务完成计数为 2、重传仍为 2 与软删除扣减为 1
 
-- [ ] **T04：后端统计与弱项分析接口（`/api/v1/stats/summary` 与 `/api/v1/stats/weakness`）**
+- [x] **T04：后端统计与弱项分析接口（`/api/v1/stats/summary` 与 `/api/v1/stats/weakness`）**
   - `StatsService` 与 `StatsController`
   - 左闭右开自然日区间（默认 `Asia/Shanghai`，非法时区 `400 INVALID_TIMEZONE`）、跨午夜按 `startedAt` 归属、ISO-8601 周一起始
   - `summary`（总有效时长、完成番茄数、中断次数、中断率含 `MANUAL` 不计分母与零分母 0.0、四科占比与单独 `GENERAL`、按日汇总）
