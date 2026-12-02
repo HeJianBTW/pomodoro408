@@ -34,6 +34,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.pomodoro408.app
         SUPPORTS_LIVE_ACTIVITIES: YES
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
       configs:
         Debug:
           INFOPLIST_FILE: Pomodoro408App/Info-Debug.plist
