@@ -13,6 +13,7 @@ private enum StatsRange: String, CaseIterable, Identifiable {
 }
 
 struct StatsTabView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Query(filter: #Predicate<LocalStudySession> { $0.deletedAt == nil })
     private var sessions: [LocalStudySession]
 
@@ -128,6 +129,7 @@ struct StatsTabView: View {
                     .padding(.horizontal, 20)
                     .padding(.top, 8)
                     .padding(.bottom, 28)
+                    .animation(MonolithMotion.layoutReorder(reduceMotion: reduceMotion), value: selectedRange)
                 }
             }
             .navigationTitle("统计")
@@ -143,6 +145,7 @@ struct StatsTabView: View {
                 .font(.title2.bold().monospacedDigit())
                 .minimumScaleFactor(0.8)
                 .lineLimit(1)
+                .contentTransition(.numericText())
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)

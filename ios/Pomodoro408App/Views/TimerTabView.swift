@@ -5,6 +5,11 @@ import SwiftUI
 struct TimerTabView: View {
     @Environment(AppCoordinator.self) private var coordinator
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    @Namespace private var taskChipNamespace
+    @Namespace private var timerControlNamespace
+    @Namespace private var timerZoomNamespace
 
     @Query(
         filter: #Predicate<LocalStudySession> { $0.deletedAt == nil },
@@ -67,6 +72,7 @@ struct TimerTabView: View {
             .toolbar(.hidden, for: .navigationBar)
             .sheet(isPresented: $showSettingsSheet) {
                 SettingsTabView()
+                    .monolithZoomSheet(sourceID: "settingsGear", in: timerZoomNamespace)
             }
             .sheet(isPresented: $showSummarySheet) {
                 SessionSummarySheet(
@@ -146,6 +152,7 @@ struct TimerTabView: View {
                     .monolithGlassCircle(interactive: true)
             }
             .buttonStyle(.plain)
+            .monolithZoomSource(id: "settingsGear", in: timerZoomNamespace)
             .accessibilityLabel("设置")
         }
     }
@@ -157,7 +164,9 @@ struct TimerTabView: View {
                     let isSelected = (activeTaskDisplayName == task)
                     Button {
                         if coordinator.activeTimer == nil {
-                            coordinator.selectTask(task)
+                            withAnimation(MonolithMotion.pillSpring(reduceMotion: reduceMotion)) {
+                                coordinator.selectTask(task)
+                            }
                         }
                     } label: {
                         Text(task)
@@ -167,7 +176,9 @@ struct TimerTabView: View {
                             .foregroundStyle(isSelected ? (colorScheme == .dark ? Color.black : Color.white) : .primary)
                             .background {
                                 if isSelected {
-                                    Capsule().fill(colorScheme == .dark ? Color.white : Color(red: 0.09, green: 0.09, blue: 0.11))
+                                    Capsule()
+                                        .fill(colorScheme == .dark ? Color.white : Color(red: 0.09, green: 0.09, blue: 0.11))
+                                        .modifier(ConditionalMatchedGeometry(id: "selectedTaskPill", namespace: taskChipNamespace, enabled: !reduceMotion))
                                 }
                             }
                             .modifier(ConditionalGlassCapsule(enabled: !isSelected))
@@ -245,10 +256,12 @@ struct TimerTabView: View {
                 if let active {
                     HStack(spacing: 12) {
                         Button {
-                            if active.state == .PAUSED {
-                                coordinator.resumeTimer()
-                            } else {
-                                coordinator.pauseTimer()
+                            withAnimation(MonolithMotion.controlSpring(reduceMotion: reduceMotion)) {
+                                if active.state == .PAUSED {
+                                    coordinator.resumeTimer()
+                                } else {
+                                    coordinator.pauseTimer()
+                                }
                             }
                         } label: {
                             Text(active.state == .PAUSED ? "继续" : "暂停")
@@ -259,6 +272,7 @@ struct TimerTabView: View {
                                 .monolithGlassCapsule(interactive: true)
                         }
                         .buttonStyle(.plain)
+                        .transition(reduceMotion ? .opacity : .scale(scale: 0.92).combined(with: .opacity))
 
                         Button {
                             let stopMoment = Date()
@@ -274,14 +288,18 @@ struct TimerTabView: View {
                                 .frame(height: 50)
                                 .foregroundStyle(colorScheme == .dark ? Color.black : Color.white)
                                 .background(
-                                    Capsule().fill(colorScheme == .dark ? Color.white : Color(red: 0.09, green: 0.09, blue: 0.11))
+                                    Capsule()
+                                        .fill(colorScheme == .dark ? Color.white : Color(red: 0.09, green: 0.09, blue: 0.11))
+                                        .modifier(ConditionalMatchedGeometry(id: "primaryTimerAction", namespace: timerControlNamespace, enabled: !reduceMotion))
                                 )
                         }
                         .buttonStyle(.plain)
                     }
                 } else {
                     Button {
-                        coordinator.startStopwatch(taskName: coordinator.selectedTaskName)
+                        withAnimation(MonolithMotion.controlSpring(reduceMotion: reduceMotion)) {
+                            coordinator.startStopwatch(taskName: coordinator.selectedTaskName)
+                        }
                     } label: {
                         HStack(spacing: 8) {
                             Image(systemName: "play.fill")
@@ -293,7 +311,9 @@ struct TimerTabView: View {
                         .frame(height: 52)
                         .foregroundStyle(colorScheme == .dark ? Color.black : Color.white)
                         .background(
-                            Capsule().fill(colorScheme == .dark ? Color.white : Color(red: 0.09, green: 0.09, blue: 0.11))
+                            Capsule()
+                                .fill(colorScheme == .dark ? Color.white : Color(red: 0.09, green: 0.09, blue: 0.11))
+                                .modifier(ConditionalMatchedGeometry(id: "primaryTimerAction", namespace: timerControlNamespace, enabled: !reduceMotion))
                         )
                     }
                     .buttonStyle(.plain)
@@ -387,6 +407,20 @@ private struct ConditionalGlassCapsule: ViewModifier {
     func body(content: Content) -> some View {
         if enabled {
             content.monolithGlassCapsule(interactive: true)
+        } else {
+            content
+        }
+    }
+}
+
+private struct ConditionalMatchedGeometry<ID: Hashable>: ViewModifier {
+    let id: ID
+    let namespace: Namespace.ID
+    let enabled: Bool
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content.matchedGeometryEffect(id: id, in: namespace)
         } else {
             content
         }

@@ -164,6 +164,61 @@ extension View {
     func monolithGlassCircle(interactive: Bool = true) -> some View {
         modifier(MonolithGlassCircleModifier(interactive: interactive))
     }
+
+    func monolithZoomSource<ID: Hashable>(id: ID, in namespace: Namespace.ID) -> some View {
+        modifier(MonolithZoomSourceModifier(id: id, namespace: namespace))
+    }
+
+    func monolithZoomSheet<ID: Hashable>(sourceID: ID, in namespace: Namespace.ID) -> some View {
+        modifier(MonolithZoomSheetModifier(sourceID: sourceID, namespace: namespace))
+    }
+}
+
+enum MonolithMotion {
+    static func pillSpring(reduceMotion: Bool) -> Animation {
+        reduceMotion
+            ? .easeInOut(duration: 0.15)
+            : .spring(response: 0.40, dampingFraction: 0.80)
+    }
+
+    static func controlSpring(reduceMotion: Bool) -> Animation {
+        reduceMotion
+            ? .easeInOut(duration: 0.15)
+            : .spring(response: 0.42, dampingFraction: 0.84)
+    }
+
+    static func layoutReorder(reduceMotion: Bool) -> Animation {
+        reduceMotion
+            ? .easeInOut(duration: 0.15)
+            : .spring(response: 0.38, dampingFraction: 0.86)
+    }
+}
+
+private struct MonolithZoomSourceModifier<ID: Hashable>: ViewModifier {
+    let id: ID
+    let namespace: Namespace.ID
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.matchedTransitionSource(id: id, in: namespace)
+        } else {
+            content
+        }
+    }
+}
+
+private struct MonolithZoomSheetModifier<ID: Hashable>: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let sourceID: ID
+    let namespace: Namespace.ID
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *), !reduceMotion {
+            content.navigationTransition(.zoom(sourceID: sourceID, in: namespace))
+        } else {
+            content
+        }
+    }
 }
 
 enum MonolithDurationFormatter {

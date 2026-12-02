@@ -5,6 +5,8 @@ import SwiftUI
 struct HistoryTabView: View {
     @Environment(AppCoordinator.self) private var coordinator
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var historyZoomNamespace
 
     @Query(
         filter: #Predicate<LocalStudySession> { $0.deletedAt == nil },
@@ -79,12 +81,16 @@ struct HistoryTabView: View {
                                                 sessionCard(session)
                                             }
                                             .buttonStyle(.plain)
+                                            .monolithZoomSource(id: session.id, in: historyZoomNamespace)
+                                            .transition(reduceMotion ? .opacity : .scale(scale: 0.96).combined(with: .opacity))
                                             .contextMenu {
                                                 Button("编辑") {
                                                     editingSession = session
                                                 }
                                                 Button("删除", role: .destructive) {
-                                                    softDelete(session)
+                                                    withAnimation(MonolithMotion.layoutReorder(reduceMotion: reduceMotion)) {
+                                                        softDelete(session)
+                                                    }
                                                 }
                                             }
                                         }
@@ -92,6 +98,7 @@ struct HistoryTabView: View {
                                 }
                             }
                         }
+                        .animation(MonolithMotion.layoutReorder(reduceMotion: reduceMotion), value: sessions.map(\.id))
                         .padding(.horizontal, 20)
                         .padding(.top, 8)
                         .padding(.bottom, 28)
@@ -106,6 +113,7 @@ struct HistoryTabView: View {
                     } label: {
                         Image(systemName: "plus")
                     }
+                    .monolithZoomSource(id: "addManualSession", in: historyZoomNamespace)
                 }
             }
             .sheet(isPresented: $showManualSheet) {
@@ -115,6 +123,7 @@ struct HistoryTabView: View {
                 ) { taskName, minutes, note in
                     try createManualSession(taskName: taskName, minutes: minutes, note: note)
                 }
+                .monolithZoomSheet(sourceID: "addManualSession", in: historyZoomNamespace)
             }
             .sheet(item: $editingSession) { session in
                 EditSessionSheet(
@@ -123,8 +132,11 @@ struct HistoryTabView: View {
                 ) { taskName, note in
                     try updateSession(session, taskName: taskName, note: note)
                 } onDelete: {
-                    softDelete(session)
+                    withAnimation(MonolithMotion.layoutReorder(reduceMotion: reduceMotion)) {
+                        softDelete(session)
+                    }
                 }
+                .monolithZoomSheet(sourceID: session.id, in: historyZoomNamespace)
             }
         }
     }

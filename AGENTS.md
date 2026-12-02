@@ -14,3 +14,10 @@
 - 不提交 `.env`、`secrets.md` 或任何真实 Token / 密钥。
 - 不向 `delegate_task` 的 `task` 参数传递任何真实密钥。
 - 不得谎称已通过未实际运行的 `xcodebuild` 或 `docker` 测试；若环境缺少 Xcode/Docker，如实记录未验证项。
+
+## iOS 界面连续性动画规范（SwiftUI）
+- 状态切换优先复用共享元素，避免销毁重建导致的闪切或凭空弹窗：
+  - 同视图胶囊/控件形变：使用 `matchedGeometryEffect` + 弹簧曲线（如 `MonolithMotion`）。
+  - 卡片/按钮打开 Sheet 或 Push（iOS 18+）：使用 `.matchedTransitionSource(id:in:)` 配合 `.navigationTransition(.zoom(sourceID:in:))`，下拉手势原路缩回。
+  - 列表增删与统计切换：使用受控动画平滑重排，不锁定交互、支持中途打断。
+- 无障碍降级：所有自定义位移与缩放必须读取 `@Environment(\.accessibilityReduceMotion)`，开启减弱动态效果时降级为约 150ms 淡入淡出。
