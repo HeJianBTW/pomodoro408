@@ -7,8 +7,13 @@ enum AppTab: Hashable {
     case timer
     case history
     case stats
-    case tasks
-    case settings
+}
+
+enum AutoSyncBannerState: Equatable {
+    case idle
+    case syncing
+    case synced
+    case failed(String)
 }
 
 @MainActor
@@ -16,11 +21,15 @@ enum AppTab: Hashable {
 final class AppCoordinator {
     var selectedTab: AppTab = .timer
     var selectedSubject: Subject408
+    var selectedTaskName: String
+    var customTasks: [String]
     var selectedTaskId: String?
     var activeTimer: ActiveTimerState?
     var activeTimerLoadFailed = false
     var lastStatusMessage: String?
     var isSyncing = false
+    var autoSyncState: AutoSyncBannerState = .idle
+    private var syncPendingResync = false
 
     let modelContext: ModelContext
     private let timerEngine = TimerEngine()
@@ -29,6 +38,8 @@ final class AppCoordinator {
     private let liveActivityManager = LiveActivityManager()
 
     private static let lastSubjectKey = "pomodoro408.lastSubject"
+    private static let lastTaskNameKey = "pomodoro408.lastTaskName"
+    private static let customTasksKey = "pomodoro408.customTasks"
     private static let baseURLKey = "pomodoro408.serverBaseURL"
 
     var serverBaseURLString: String {
@@ -37,18 +48,78 @@ final class AppCoordinator {
         }
     }
 
+    var isCloudConfigured: Bool {
+        let trimmedURL = serverBaseURLString.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !trimmedURL.isEmpty && !KeychainTokenStore.loadToken().isEmpty
+    }
+
     init(modelContext: ModelContext, transport: any SyncTransport = URLSessionSyncTransport()) {
         self.modelContext = modelContext
         self.transport = transport
         let store = SwiftDataSyncStore(modelContext: modelContext)
         self.syncEngine = SyncEngine(transport: transport, store: store)
 
+        let savedTasks = UserDefaults.standard.stringArray(forKey: Self.customTasksKey) ?? []
+        let initialTasks = savedTasks.isEmpty ? CustomTaskResolver.defaultPresetTasks : savedTasks
+        self.customTasks = initialTasks
+
+        let savedTaskName = UserDefaults.standard.string(forKey: Self.lastTaskNameKey)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedTaskName = (savedTaskName?.isEmpty == false)
+            ? savedTaskName!
+            : (initialTasks.first ?? "VibeCoding")
+        self.selectedTaskName = resolvedTaskName
+
         let savedSubject = UserDefaults.standard.string(forKey: Self.lastSubjectKey)
-            .flatMap(Subject408.init(rawValue:)) ?? .DS
+            .flatMap(Subject408.init(rawValue:)) ?? CustomTaskResolver.inferSubject(for: resolvedTaskName)
         self.selectedSubject = savedSubject
         self.serverBaseURLString = UserDefaults.standard.string(forKey: Self.baseURLKey) ?? ""
 
         loadAndReconcileActiveTimer()
+    }
+
+    func selectTask(_ name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        selectedTaskName = trimmed
+        selectedSubject = CustomTaskResolver.inferSubject(for: trimmed)
+        UserDefaults.standard.set(trimmed, forKey: Self.lastTaskNameKey)
+        UserDefaults.standard.set(selectedSubject.rawValue, forKey: Self.lastSubjectKey)
+        if !customTasks.contains(trimmed) {
+            customTasks.insert(trimmed, at: 0)
+            persistCustomTasks()
+        }
+    }
+
+    @discardableResult
+    func addCustomTask(_ rawName: String) -> String? {
+        let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return "任务名称不能为空"
+        }
+        guard trimmed.unicodeScalars.count <= 64 else {
+            return "任务名称不能超过 64 字"
+        }
+        if let existingIndex = customTasks.firstIndex(of: trimmed) {
+            customTasks.remove(at: existingIndex)
+        }
+        customTasks.insert(trimmed, at: 0)
+        persistCustomTasks()
+        selectTask(trimmed)
+        return nil
+    }
+
+    func removeCustomTask(_ name: String) {
+        guard customTasks.count > 1 else { return }
+        customTasks.removeAll { $0 == name }
+        persistCustomTasks()
+        if selectedTaskName == name, let next = customTasks.first {
+            selectTask(next)
+        }
+    }
+
+    private func persistCustomTasks() {
+        UserDefaults.standard.set(customTasks, forKey: Self.customTasksKey)
     }
 
     func updateSelectedSubject(_ subject: Subject408) {
@@ -58,20 +129,8 @@ final class AppCoordinator {
 
     func startQuickFocus(for task: LocalStudyTask) {
         selectedTab = .timer
-        if activeTimerLoadFailed {
-            loadAndReconcileActiveTimer()
-        }
-        if activeTimerLoadFailed {
-            lastStatusMessage = "无法确认本地活动计时状态，已阻止启动新计时"
-            return
-        }
-        if activeTimer != nil {
-            lastStatusMessage = "当前已有进行中的专注计时，请先结束当前计时"
-            return
-        }
-        updateSelectedSubject(task.subject)
-        selectedTaskId = task.id
-        startTimer(mode: .POMODORO, plannedMinutes: 25, topicTag: task.topicTag, taskTitle: task.title)
+        selectTask(task.title)
+        startStopwatch(taskName: task.title)
     }
 
     func loadAndReconcileActiveTimer() {
@@ -88,11 +147,15 @@ final class AppCoordinator {
             case .stillActive(let state):
                 activeTimerLoadFailed = false
                 activeTimer = state
+                let displayName = CustomTaskResolver.displayName(topicTag: state.topicTag, subject: state.subject)
+                if !displayName.isEmpty {
+                    selectedTaskName = displayName
+                }
                 liveActivityManager.update(for: state, expectedEndDate: timerEngine.expectedEndDate(for: state))
             case .settled(let session):
                 try settleSessionAtomically(session)
                 activeTimerLoadFailed = false
-                lastStatusMessage = "已完成专注（\(session.actualSeconds / 60) 分钟）"
+                lastStatusMessage = "已记录 \(MonolithDurationFormatter.compactChinese(seconds: session.actualSeconds))"
                 triggerAutoSync()
             }
         } catch {
@@ -101,38 +164,40 @@ final class AppCoordinator {
         }
     }
 
-    func startTimer(mode: SessionMode, plannedMinutes: Int, topicTag: String?, taskTitle: String?) {
+    func startStopwatch(taskName: String? = nil) {
         if activeTimerLoadFailed {
             loadAndReconcileActiveTimer()
         }
         if activeTimerLoadFailed {
-            lastStatusMessage = "无法确认本地活动计时状态，已阻止启动新计时"
+            lastStatusMessage = "无法确认本地计时状态，已阻止启动新计时"
             return
         }
         if activeTimer != nil {
-            lastStatusMessage = "当前已有进行中的专注计时，请先结束当前计时"
+            lastStatusMessage = "当前已有进行中的计时，请先结束"
             return
         }
-        let trimmedTag = topicTag?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanTag = (trimmedTag?.isEmpty == false) ? trimmedTag : nil
-        if let cleanTag, cleanTag.unicodeScalars.count > 64 {
-            lastStatusMessage = "知识点标签不能超过 64 字"
+        let targetName = (taskName ?? selectedTaskName).trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanName = targetName.isEmpty ? "专注" : targetName
+        if cleanName.unicodeScalars.count > 64 {
+            lastStatusMessage = "任务名称不能超过 64 字"
             return
         }
+        selectTask(cleanName)
+        let subject = CustomTaskResolver.inferSubject(for: cleanName)
         do {
             let state = try timerEngine.start(
-                mode: mode,
-                plannedMinutes: plannedMinutes,
-                subject: selectedSubject,
-                topicTag: cleanTag,
-                taskId: selectedTaskId
+                mode: .STOPWATCH,
+                plannedMinutes: 0,
+                subject: subject,
+                topicTag: cleanName,
+                taskId: nil
             )
             try persistActiveTimer(state)
             activeTimer = state
             liveActivityManager.start(
                 for: state,
-                taskTitle: taskTitle,
-                expectedEndDate: timerEngine.expectedEndDate(for: state)
+                taskTitle: nil,
+                expectedEndDate: nil
             )
             lastStatusMessage = nil
         } catch {
@@ -140,26 +205,31 @@ final class AppCoordinator {
         }
     }
 
-    func pauseTimer() {
-        guard let current = activeTimer else { return }
+    @discardableResult
+    func pauseTimer() -> Bool {
+        guard let current = activeTimer else { return false }
+        if current.state == .PAUSED { return true }
         do {
             switch try timerEngine.pause(current) {
             case .stillActive(let paused):
                 try persistActiveTimer(paused)
                 activeTimer = paused
                 liveActivityManager.update(for: paused, expectedEndDate: nil)
+                return true
             case .settled(let session):
                 try settleSessionAtomically(session)
-                lastStatusMessage = "计时已自然完成并入账"
+                lastStatusMessage = "计时已保存并自动上传"
                 triggerAutoSync()
+                return false
             }
         } catch {
             lastStatusMessage = "暂停失败：\(error.localizedDescription)"
+            return false
         }
     }
 
     func resumeTimer() {
-        guard let current = activeTimer else { return }
+        guard let current = activeTimer, current.state == .PAUSED else { return }
         do {
             let resumed = try timerEngine.resume(current)
             try persistActiveTimer(resumed)
@@ -170,52 +240,39 @@ final class AppCoordinator {
         }
     }
 
-    func finishEarly(note: String? = nil) {
-        guard let current = activeTimer else { return }
+    @discardableResult
+    func finishStopwatch(summaryNote: String?, endedAt: Date? = nil) -> String? {
+        guard let current = activeTimer else {
+            return "当前没有进行中的计时"
+        }
+        let trimmedNote = summaryNote?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanNote = (trimmedNote?.isEmpty == false) ? trimmedNote : nil
+        if let cleanNote, cleanNote.unicodeScalars.count > 500 {
+            return "总结内容不能超过 500 字"
+        }
         do {
-            switch try timerEngine.finishEarly(current, note: note) {
+            switch try timerEngine.finishEarly(current, note: cleanNote, endedAt: endedAt) {
             case .settled(let session):
                 try settleSessionAtomically(session)
-                lastStatusMessage = "已记录完成（\(session.actualSeconds / 60) 分钟）"
+                lastStatusMessage = "已保存 \(MonolithDurationFormatter.compactChinese(seconds: session.actualSeconds))，正在自动同步"
                 triggerAutoSync()
+                return nil
             case .discardedTooShort:
                 try clearActiveTimer()
-                lastStatusMessage = "有效时长不足 60 秒，已丢弃"
+                lastStatusMessage = "不足 1 分钟，已丢弃本次计时"
+                return nil
             }
         } catch {
-            lastStatusMessage = "提前完成失败：\(error.localizedDescription)"
+            return "保存失败：\(error.localizedDescription)"
         }
     }
 
-    @discardableResult
-    func interruptTimer(reason: String?) -> String? {
-        guard let current = activeTimer else {
-            let msg = "本次计时已结束，中断原因未记录"
-            lastStatusMessage = msg
-            return msg
-        }
-        let trimmedReason = reason?.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let trimmedReason, trimmedReason.unicodeScalars.count > 128 {
-            let msg = "中断原因不能超过 128 字"
-            lastStatusMessage = msg
-            return msg
-        }
+    func discardActiveTimer() {
         do {
-            switch try timerEngine.interrupt(current, reason: trimmedReason) {
-            case .settled(let session):
-                try settleSessionAtomically(session)
-                lastStatusMessage = session.status == .COMPLETED ? "已自然完成并入账" : "已记录中断"
-                triggerAutoSync()
-                return nil
-            case .discardedTooShort:
-                try clearActiveTimer()
-                lastStatusMessage = "不足 60 秒，已直接丢弃"
-                return nil
-            }
+            try clearActiveTimer()
+            lastStatusMessage = "已放弃本次计时"
         } catch {
-            let msg = "中断记录失败：\(error.localizedDescription)"
-            lastStatusMessage = msg
-            return msg
+            lastStatusMessage = "取消计时失败：\(error.localizedDescription)"
         }
     }
 
@@ -236,7 +293,8 @@ final class AppCoordinator {
         }
         do {
             let resp = try await transport.ping(baseURL: url, token: token)
-            return "连接成功（服务器时间：\(resp.serverTime)）"
+            let localTime = UtcTimestamp.formatUtcToLocalDateTime(resp.serverTime)
+            return "连接成功（服务器时间：\(localTime)）"
         } catch SyncTransportError.unauthorized {
             return "鉴权失败（401）：API Token 不正确"
         } catch SyncTransportError.networkUnavailable(let msg) {
@@ -246,39 +304,76 @@ final class AppCoordinator {
         }
     }
 
-    func syncNow() async {
+    func syncNow(silent: Bool = false) async {
         let trimmedURL = serverBaseURLString.trimmingCharacters(in: .whitespacesAndNewlines)
         let token = KeychainTokenStore.loadToken()
         guard let url = URL(string: trimmedURL), !token.isEmpty else {
-            lastStatusMessage = "请先在设置页配置服务器地址与 API Token"
+            if !silent {
+                lastStatusMessage = "请先在设置中配置服务器地址与 API Token"
+            }
+            return
+        }
+        if isSyncing {
+            syncPendingResync = true
             return
         }
         isSyncing = true
-        defer { isSyncing = false }
-        do {
-            let outcome = try await syncEngine.syncNow(baseURL: url, token: token)
-            switch outcome {
-            case .alreadyInFlight:
-                break
-            case .synced(let resp):
-                lastStatusMessage = "同步成功（游标 #\(resp.latestSyncSeq)）"
-            case .unauthorized:
-                lastStatusMessage = "同步失败（401）：Token 无效"
-            case .clientError(let status, let code, let msg):
-                lastStatusMessage = "同步被拒绝（\(status) \(code ?? "")）：\(msg)"
-            case .retryableError(let msg):
-                lastStatusMessage = "同步暂未成功，稍后重试：\(msg)"
+        autoSyncState = .syncing
+        defer {
+            isSyncing = false
+        }
+
+        var currentSilent = silent
+        while true {
+            syncPendingResync = false
+            do {
+                let outcome = try await syncEngine.syncNow(baseURL: url, token: token)
+                switch outcome {
+                case .alreadyInFlight:
+                    syncPendingResync = true
+                case .synced:
+                    autoSyncState = .synced
+                    if !currentSilent {
+                        lastStatusMessage = "已同步到云端"
+                    } else {
+                        lastStatusMessage = nil
+                    }
+                case .unauthorized:
+                    let msg = "云端鉴权失败（401），请检查 Token"
+                    autoSyncState = .failed(msg)
+                    lastStatusMessage = msg
+                    return
+                case .clientError(let status, let code, let msg):
+                    let detail = "上传被拒绝（\(status) \(code ?? "")）：\(msg)"
+                    autoSyncState = .failed(detail)
+                    lastStatusMessage = detail
+                    return
+                case .retryableError(let msg):
+                    autoSyncState = .failed("离线待上传")
+                    if !currentSilent {
+                        lastStatusMessage = "暂时离线，记录已保存在本地（\(msg)）"
+                    }
+                    return
+                }
+            } catch {
+                autoSyncState = .failed("同步异常")
+                if !currentSilent {
+                    lastStatusMessage = "同步异常：\(error.localizedDescription)"
+                }
+                return
             }
-        } catch {
-            lastStatusMessage = "同步异常：\(error.localizedDescription)"
+
+            if !syncPendingResync {
+                break
+            }
+            currentSilent = true
         }
     }
 
     func triggerAutoSync() {
-        let trimmedURL = serverBaseURLString.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedURL.isEmpty, !KeychainTokenStore.loadToken().isEmpty else { return }
+        guard isCloudConfigured else { return }
         Task {
-            await syncNow()
+            await syncNow(silent: true)
         }
     }
 
@@ -341,7 +436,6 @@ final class AppCoordinator {
         let key = "active"
         let activeDesc = FetchDescriptor<LocalActiveTimerState>(predicate: #Predicate { $0.key == key })
 
-        // Fetch both records before mutating so a fetch error never leaves partial dirty state
         let existingSession = try modelContext.fetch(sessionDesc).first
         let existingActive = try modelContext.fetch(activeDesc).first
 

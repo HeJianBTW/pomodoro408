@@ -16,7 +16,7 @@ struct StatsTabView: View {
     @Query(filter: #Predicate<LocalStudySession> { $0.deletedAt == nil })
     private var sessions: [LocalStudySession]
 
-    @State private var selectedRange: StatsRange = .today
+    @State private var selectedRange: StatsRange = .week
 
     private var summary: LocalStudySummary {
         let tz = TimeZone.current
@@ -31,73 +31,106 @@ struct StatsTabView: View {
         )
     }
 
+    private var totalSessionCount: Int {
+        summary.taskBreakdown.reduce(0) { $0 + $1.sessionCount }
+    }
+
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(spacing: 16) {
-                    Picker("统计范围", selection: $selectedRange) {
-                        ForEach(StatsRange.allCases) { range in
-                            Text(range.rawValue).tag(range)
-                        }
-                    }
-                    .pickerStyle(.segmented)
+            ZStack {
+                MonolithCanvasBackground()
 
-                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
-                        kpiCard(title: "总有效时长", value: "\(summary.totalActualSeconds / 60) 分钟")
-                        kpiCard(title: "完成番茄数", value: "\(summary.completedPomodoros)")
-                        kpiCard(title: "中断率", value: String(format: "%.1f%%", summary.interruptRate * 100))
-                        kpiCard(title: "连续打卡", value: "\(summary.currentStreakDays) 天")
-                    }
+                ScrollView(showsIndicators: false) {
+                    VStack(spacing: 16) {
+                        Picker("统计范围", selection: $selectedRange) {
+                            ForEach(StatsRange.allCases) { range in
+                                Text(range.rawValue).tag(range)
+                            }
+                        }
+                        .pickerStyle(.segmented)
 
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("408 四科时长分布")
-                            .font(.headline)
-                        Chart(summary.coreSubjects) { item in
-                            BarMark(
-                                x: .value("科目", item.subject.shortNameZh),
-                                y: .value("分钟", item.actualSeconds / 60)
-                            )
+                        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
+                            kpiCard(title: "总时长", value: MonolithDurationFormatter.compactChinese(seconds: summary.totalActualSeconds))
+                            kpiCard(title: "专注次数", value: "\(totalSessionCount) 次")
+                            kpiCard(title: "涉及任务", value: "\(summary.taskBreakdown.count) 项")
+                            kpiCard(title: "连续打卡", value: "\(summary.currentStreakDays) 天")
                         }
-                        .frame(height: 180)
-                        if summary.generalActualSeconds > 0 {
-                            Text("综合 / 真题 / 复盘：\(summary.generalActualSeconds / 60) 分钟（不计入四科占比分母）")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .padding()
-                    .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 12))
 
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("每日学习趋势（分钟）")
-                            .font(.headline)
-                        Chart(summary.daily) { item in
-                            LineMark(
-                                x: .value("日期", item.date),
-                                y: .value("分钟", item.actualSeconds / 60)
-                            )
-                            PointMark(
-                                x: .value("日期", item.date),
-                                y: .value("分钟", item.actualSeconds / 60)
-                            )
-                        }
-                        .chartXAxis {
-                            AxisMarks { value in
-                                AxisValueLabel {
-                                    if let dateStr = value.as(String.self) {
-                                        Text(String(dateStr.suffix(5)))
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text("时间去向分布")
+                                .font(.headline)
+                            if summary.taskBreakdown.isEmpty {
+                                Text("该时间范围内暂无记录")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                                    .frame(maxWidth: .infinity, alignment: .center)
+                                    .padding(.vertical, 24)
+                            } else {
+                                Chart(summary.taskBreakdown.prefix(8)) { item in
+                                    BarMark(
+                                        x: .value("分钟", max(1, item.actualSeconds / 60)),
+                                        y: .value("任务", item.name)
+                                    )
+                                    .cornerRadius(6)
+                                }
+                                .frame(height: CGFloat(max(120, min(8, summary.taskBreakdown.count) * 38)))
+
+                                Divider().opacity(0.4)
+
+                                ForEach(summary.taskBreakdown.prefix(8)) { item in
+                                    HStack {
+                                        Text(item.name)
+                                            .font(.subheadline.weight(.medium))
+                                        Spacer()
+                                        Text("\(MonolithDurationFormatter.compactChinese(seconds: item.actualSeconds)) · \(Int((item.share * 100).rounded()))%")
+                                            .font(.caption.monospacedDigit())
+                                            .foregroundStyle(.secondary)
                                     }
                                 }
                             }
                         }
-                        .frame(height: 180)
+                        .padding(18)
+                        .monolithGlassCard(cornerRadius: 24)
+
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text("每日趋势（分钟）")
+                                .font(.headline)
+                            Chart(summary.daily) { item in
+                                AreaMark(
+                                    x: .value("日期", item.date),
+                                    y: .value("分钟", item.actualSeconds / 60)
+                                )
+                                .foregroundStyle(.primary.opacity(0.12))
+                                LineMark(
+                                    x: .value("日期", item.date),
+                                    y: .value("分钟", item.actualSeconds / 60)
+                                )
+                                .interpolationMethod(.catmullRom)
+                                PointMark(
+                                    x: .value("日期", item.date),
+                                    y: .value("分钟", item.actualSeconds / 60)
+                                )
+                            }
+                            .chartXAxis {
+                                AxisMarks { value in
+                                    AxisValueLabel {
+                                        if let dateStr = value.as(String.self) {
+                                            Text(String(dateStr.suffix(5)))
+                                        }
+                                    }
+                                }
+                            }
+                            .frame(height: 180)
+                        }
+                        .padding(18)
+                        .monolithGlassCard(cornerRadius: 24)
                     }
-                    .padding()
-                    .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 12))
+                    .padding(.horizontal, 20)
+                    .padding(.top, 8)
+                    .padding(.bottom, 28)
                 }
-                .padding()
             }
-            .navigationTitle("408 统计")
+            .navigationTitle("统计")
         }
     }
 
@@ -107,11 +140,13 @@ struct StatsTabView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
             Text(value)
-                .font(.title2.bold())
+                .font(.title2.bold().monospacedDigit())
+                .minimumScaleFactor(0.8)
+                .lineLimit(1)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding()
-        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 12))
+        .padding(16)
+        .monolithGlassCard(cornerRadius: 20)
     }
 
     private func dateBounds(for range: StatsRange, now: Date, timeZone: TimeZone) -> (String?, String?) {
@@ -123,13 +158,13 @@ struct StatsTabView: View {
         case .today:
             return (todayStr, todayStr)
         case .week:
-            // ISO-8601 week starts Monday: 1970-01-01 was Thursday (offset 3 from Monday)
-            let dayOfWeekMonday0 = Int(((todayNum + 3) % 7 + 7) % 7)
-            let mondayStr = UtcTimestamp.formatCalendarDayNumber(todayNum - Int64(dayOfWeekMonday0))
-            return (mondayStr, todayStr)
+            var cal = Calendar(identifier: .gregorian)
+            cal.timeZone = timeZone
+            let weekday = cal.component(.weekday, from: now) // 1 = Sunday, 2 = Monday ... 7 = Saturday
+            let daysSinceMonday = Int64((weekday + 5) % 7)
+            return (UtcTimestamp.formatCalendarDayNumber(todayNum - daysSinceMonday), todayStr)
         case .last30:
-            let fromStr = UtcTimestamp.formatCalendarDayNumber(todayNum - 29)
-            return (fromStr, todayStr)
+            return (UtcTimestamp.formatCalendarDayNumber(todayNum - 29), todayStr)
         case .all:
             return (nil, nil)
         }

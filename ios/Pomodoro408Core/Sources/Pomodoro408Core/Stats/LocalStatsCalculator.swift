@@ -17,6 +17,14 @@ public struct DailyStatItem: Equatable, Sendable, Identifiable {
     public var interruptedCount: Int
 }
 
+public struct TaskStatItem: Equatable, Sendable, Identifiable {
+    public var id: String { name }
+    public var name: String
+    public var actualSeconds: Int
+    public var sessionCount: Int
+    public var share: Double
+}
+
 public struct LocalStudySummary: Equatable, Sendable {
     public var totalActualSeconds: Int
     public var completedPomodoros: Int
@@ -26,6 +34,7 @@ public struct LocalStudySummary: Equatable, Sendable {
     public var generalActualSeconds: Int
     public var daily: [DailyStatItem]
     public var currentStreakDays: Int
+    public var taskBreakdown: [TaskStatItem]
 }
 
 public enum LocalStatsCalculator {
@@ -59,6 +68,7 @@ public enum LocalStatsCalculator {
         var subjectSeconds: [Subject408: Int] = Dictionary(uniqueKeysWithValues: Subject408.coreSubjects.map { ($0, 0) })
         var subjectCompleted: [Subject408: Int] = Dictionary(uniqueKeysWithValues: Subject408.coreSubjects.map { ($0, 0) })
         var subjectInterrupted: [Subject408: Int] = Dictionary(uniqueKeysWithValues: Subject408.coreSubjects.map { ($0, 0) })
+        var taskBuckets: [String: (seconds: Int, count: Int)] = [:]
 
         var dailyMap: [String: (seconds: Int, completed: Int, interrupted: Int)] = [:]
         if let from = fromDate,
@@ -105,6 +115,12 @@ public enum LocalStatsCalculator {
             if isCompletedOrManual { bucket.completed += 1 }
             if isInterrupted { bucket.interrupted += 1 }
             dailyMap[dayStr] = bucket
+
+            let taskName = CustomTaskResolver.displayName(topicTag: session.topicTag, subject: session.subject)
+            var tBucket = taskBuckets[taskName] ?? (0, 0)
+            tBucket.seconds += sec
+            tBucket.count += 1
+            taskBuckets[taskName] = tBucket
         }
 
         let coreTotal = Subject408.coreSubjects.reduce(0) { $0 + (subjectSeconds[$1] ?? 0) }
@@ -135,6 +151,23 @@ public enum LocalStatsCalculator {
 
         let streak = computeStreakDays(activeDays: allActiveDaySet, referenceDate: referenceDate, timeZone: timeZone)
 
+        let taskBreakdown = taskBuckets
+            .map { name, data -> TaskStatItem in
+                let share = totalSeconds == 0 ? 0.0 : Double(data.seconds) / Double(totalSeconds)
+                return TaskStatItem(
+                    name: name,
+                    actualSeconds: data.seconds,
+                    sessionCount: data.count,
+                    share: share
+                )
+            }
+            .sorted { lhs, rhs in
+                if lhs.actualSeconds != rhs.actualSeconds {
+                    return lhs.actualSeconds > rhs.actualSeconds
+                }
+                return lhs.name < rhs.name
+            }
+
         return LocalStudySummary(
             totalActualSeconds: totalSeconds,
             completedPomodoros: completedPomodoros,
@@ -143,7 +176,8 @@ public enum LocalStatsCalculator {
             coreSubjects: coreItems,
             generalActualSeconds: generalSeconds,
             daily: dailyItems,
-            currentStreakDays: streak
+            currentStreakDays: streak,
+            taskBreakdown: taskBreakdown
         )
     }
 

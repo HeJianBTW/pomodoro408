@@ -22,9 +22,8 @@ struct BackupJSONDocument: FileDocument {
 
 struct SettingsTabView: View {
     @Environment(AppCoordinator.self) private var coordinator
+    @Environment(\.dismiss) private var dismiss
     @Query private var syncMetaList: [LocalSyncMetadata]
-    @Query(filter: #Predicate<LocalStudyTask> { $0.syncStateRaw == "PENDING" })
-    private var pendingTasks: [LocalStudyTask]
     @Query(filter: #Predicate<LocalStudySession> { $0.syncStateRaw == "PENDING" })
     private var pendingSessions: [LocalStudySession]
 
@@ -36,13 +35,19 @@ struct SettingsTabView: View {
     @State private var exportError: String?
 
     private var metadata: LocalSyncMetadata? { syncMetaList.first }
-    private var pendingTotal: Int { pendingTasks.count + pendingSessions.count }
+
+    private var formattedLastSyncTime: String {
+        guard let raw = metadata?.lastSyncAt, !raw.isEmpty else {
+            return "尚未同步"
+        }
+        return UtcTimestamp.formatUtcToLocalDateTime(raw)
+    }
 
     var body: some View {
         NavigationStack {
             Form {
-                Section("云端同步配置") {
-                    TextField("Server Base URL（如 https://api.example.com）", text: Binding(
+                Section("云端配置") {
+                    TextField("服务器地址（如 https://pomodoro.example.com）", text: Binding(
                         get: { coordinator.serverBaseURLString },
                         set: { coordinator.serverBaseURLString = $0 }
                     ))
@@ -54,7 +59,7 @@ struct SettingsTabView: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
 
-                    Button("保存 Token 到 Keychain") {
+                    Button("保存 Token") {
                         if KeychainTokenStore.saveToken(tokenInput) {
                             pingResultMessage = "Token 已安全写入 Keychain"
                         } else {
@@ -93,21 +98,23 @@ struct SettingsTabView: View {
                     }
                 }
 
-                Section("同步状态") {
-                    LabeledContent("上次同步时间", value: metadata?.lastSyncAt ?? "从未同步")
-                    LabeledContent("待同步条数", value: "\(pendingTotal)")
-                    LabeledContent("同步游标", value: "#\(metadata?.lastSyncSeq ?? 0)")
+                Section {
+                    LabeledContent("自动上传", value: coordinator.isCloudConfigured ? "已开启" : "未配置")
+                    LabeledContent("上次同步", value: formattedLastSyncTime)
+                    if !pendingSessions.isEmpty {
+                        LabeledContent("待上传记录", value: "\(pendingSessions.count) 条")
+                    }
                     if let lastError = metadata?.lastError, !lastError.isEmpty {
-                        Text("最近错误：\(lastError)")
+                        Text("最近异常：\(lastError)")
                             .font(.footnote)
                             .foregroundStyle(.red)
                     }
 
                     Button {
-                        Task { await coordinator.syncNow() }
+                        Task { await coordinator.syncNow(silent: false) }
                     } label: {
                         HStack {
-                            Text("立即同步")
+                            Text("手动触发同步")
                             if coordinator.isSyncing {
                                 Spacer()
                                 ProgressView()
@@ -115,6 +122,10 @@ struct SettingsTabView: View {
                         }
                     }
                     .disabled(coordinator.isSyncing)
+                } header: {
+                    Text("自动同步")
+                } footer: {
+                    Text("每次结束计时并保存后，记录会自动在后台上传；离线时暂存本地并在恢复网络后自动补传。")
                 }
 
                 Section("本地备份") {
@@ -134,7 +145,13 @@ struct SettingsTabView: View {
                     }
                 }
             }
-            .navigationTitle("设置与同步")
+            .navigationTitle("设置")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                }
+            }
             .fileExporter(
                 isPresented: $showExporter,
                 document: exportDocument,

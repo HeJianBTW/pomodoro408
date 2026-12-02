@@ -16,7 +16,7 @@ struct HistoryTabView: View {
     @State private var editingSession: LocalStudySession?
     @State private var errorMessage: String?
 
-    private var groupedByDate: [(date: String, items: [LocalStudySession])] {
+    private var groupedByDate: [(date: String, totalSeconds: Int, items: [LocalStudySession])] {
         let tz = TimeZone.current
         var buckets: [String: [LocalStudySession]] = [:]
         for session in sessions {
@@ -29,43 +29,76 @@ struct HistoryTabView: View {
             buckets[day, default: []].append(session)
         }
         return buckets.keys.sorted(by: >).map { key in
-            (date: key, items: buckets[key] ?? [])
+            let items = buckets[key] ?? []
+            let total = items.reduce(0) { $0 + $1.actualSeconds }
+            return (date: key, totalSeconds: total, items: items)
         }
     }
 
     var body: some View {
         NavigationStack {
-            List {
-                if let errorMessage {
-                    Section {
-                        Text(errorMessage)
-                            .font(.footnote)
-                            .foregroundStyle(.red)
-                    }
-                }
+            ZStack {
+                MonolithCanvasBackground()
+
                 if groupedByDate.isEmpty {
-                    ContentUnavailableView("暂无学习记录", systemImage: "clock", description: Text("开始一个番茄或点击右上角补录"))
+                    ContentUnavailableView(
+                        "暂无记录",
+                        systemImage: "stopwatch",
+                        description: Text("去计时页开始一段正计时，或点右上角手动补录")
+                    )
                 } else {
-                    ForEach(groupedByDate, id: \.date) { group in
-                        Section(group.date) {
-                            ForEach(group.items, id: \.id) { session in
-                                Button {
-                                    editingSession = session
-                                } label: {
-                                    sessionRow(session)
-                                }
-                                .buttonStyle(.plain)
-                                .swipeActions(edge: .trailing) {
-                                    Button("删除", role: .destructive) {
-                                        softDelete(session)
+                    ScrollView(showsIndicators: false) {
+                        LazyVStack(alignment: .leading, spacing: 18) {
+                            if let errorMessage {
+                                Text(errorMessage)
+                                    .font(.footnote)
+                                    .foregroundStyle(.red)
+                                    .padding(12)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .monolithGlassCard(cornerRadius: 16)
+                            }
+
+                            ForEach(groupedByDate, id: \.date) { group in
+                                VStack(alignment: .leading, spacing: 10) {
+                                    HStack {
+                                        Text(group.date)
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(.secondary)
+                                        Spacer()
+                                        Text(MonolithDurationFormatter.compactChinese(seconds: group.totalSeconds))
+                                            .font(.caption.weight(.semibold).monospacedDigit())
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    .padding(.horizontal, 4)
+
+                                    VStack(spacing: 10) {
+                                        ForEach(group.items, id: \.id) { session in
+                                            Button {
+                                                editingSession = session
+                                            } label: {
+                                                sessionCard(session)
+                                            }
+                                            .buttonStyle(.plain)
+                                            .contextMenu {
+                                                Button("编辑") {
+                                                    editingSession = session
+                                                }
+                                                Button("删除", role: .destructive) {
+                                                    softDelete(session)
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
+                        .padding(.horizontal, 20)
+                        .padding(.top, 8)
+                        .padding(.bottom, 28)
                     }
                 }
             }
-            .navigationTitle("学习记录")
+            .navigationTitle("记录")
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
                     Button {
@@ -76,71 +109,93 @@ struct HistoryTabView: View {
                 }
             }
             .sheet(isPresented: $showManualSheet) {
-                ManualSessionSheet { subject, minutes, topicTag, note in
-                    try createManualSession(subject: subject, minutes: minutes, topicTag: topicTag, note: note)
+                ManualSessionSheet(
+                    presetTasks: coordinator.customTasks,
+                    defaultTask: coordinator.selectedTaskName
+                ) { taskName, minutes, note in
+                    try createManualSession(taskName: taskName, minutes: minutes, note: note)
                 }
             }
             .sheet(item: $editingSession) { session in
-                EditSessionSheet(session: session) { subject, topicTag, note in
-                    try updateSession(session, subject: subject, topicTag: topicTag, note: note)
+                EditSessionSheet(
+                    session: session,
+                    presetTasks: coordinator.customTasks
+                ) { taskName, note in
+                    try updateSession(session, taskName: taskName, note: note)
+                } onDelete: {
+                    softDelete(session)
                 }
             }
         }
     }
 
-    private func sessionRow(_ session: LocalStudySession) -> some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Text(session.subject.shortNameZh)
-                        .font(.headline)
-                    if let tag = session.topicTag, !tag.isEmpty {
-                        Text(tag)
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                HStack(spacing: 8) {
-                    Text("\(max(1, session.actualSeconds / 60)) 分钟")
-                    Text(session.statusRaw)
-                    if let note = session.note, !note.isEmpty {
-                        Text(note).lineLimit(1)
-                    }
-                }
-                .font(.caption)
-                .foregroundStyle(.secondary)
+    private func sessionCard(_ session: LocalStudySession) -> some View {
+        let taskName = CustomTaskResolver.displayName(topicTag: session.topicTag, subject: session.subject)
+        let startStr = UtcTimestamp.formatUtcToLocalTime(session.startedAt)
+        let endStr = UtcTimestamp.formatUtcToLocalTime(session.endedAt)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(taskName)
+                    .font(.headline)
+                    .foregroundStyle(.primary)
+                Spacer()
+                Text(MonolithDurationFormatter.compactChinese(seconds: session.actualSeconds))
+                    .font(.subheadline.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(.primary)
             }
-            Spacer()
-            syncBadge(session.syncState)
+
+            HStack(spacing: 8) {
+                Text("\(startStr) – \(endStr)")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                Spacer()
+                syncBadge(session.syncState)
+            }
+
+            if let note = session.note, !note.isEmpty {
+                Text(note)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(3)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
+        .padding(16)
+        .monolithGlassCard(cornerRadius: 20)
     }
 
+    @ViewBuilder
     private func syncBadge(_ state: SyncState) -> some View {
         switch state {
         case .SYNCED:
-            Image(systemName: "checkmark.icloud")
-                .foregroundStyle(.green)
+            Image(systemName: "checkmark.circle.fill")
+                .font(.caption)
+                .foregroundStyle(.green.opacity(0.8))
         case .PENDING:
-            Image(systemName: "arrow.triangle.2.circlepath.icloud")
+            Image(systemName: "arrow.triangle.2.circlepath")
+                .font(.caption)
                 .foregroundStyle(.orange)
         case .FAILED:
-            Image(systemName: "exclamationmark.icloud")
+            Image(systemName: "exclamationmark.circle.fill")
+                .font(.caption)
                 .foregroundStyle(.red)
         }
     }
 
-    private func createManualSession(subject: Subject408, minutes: Int, topicTag: String, note: String) throws {
+    private func createManualSession(taskName: String, minutes: Int, note: String) throws {
+        let cleanName = taskName.trimmingCharacters(in: .whitespacesAndNewlines)
         let now = Date()
         let seconds = max(1, minutes) * 60
         let started = now.addingTimeInterval(-TimeInterval(seconds))
         let startStr = try UtcTimestamp.format(started)
         let endStr = try UtcTimestamp.format(now)
+        let subject = CustomTaskResolver.inferSubject(for: cleanName)
         let dto = StudySessionDTO(
             id: UUID().uuidString.lowercased(),
             subject: subject,
-            topicTag: topicTag.isEmpty ? nil : topicTag,
+            topicTag: cleanName.isEmpty ? nil : cleanName,
             taskId: nil,
-            mode: .POMODORO,
+            mode: .STOPWATCH,
             status: .MANUAL,
             plannedMinutes: 0,
             actualSeconds: seconds,
@@ -159,15 +214,23 @@ struct HistoryTabView: View {
             modelContext.rollback()
             throw error
         }
+        if !cleanName.isEmpty {
+            coordinator.addCustomTask(cleanName)
+        }
         errorMessage = nil
         coordinator.triggerAutoSync()
     }
 
-    private func updateSession(_ session: LocalStudySession, subject: Subject408, topicTag: String, note: String) throws {
+    private func updateSession(_ session: LocalStudySession, taskName: String, note: String) throws {
+        let cleanName = taskName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let originalDisplayName = CustomTaskResolver.displayName(topicTag: session.topicTag, subject: session.subject)
         let nowStr = try UtcTimestamp.format(Date())
         do {
-            session.subjectRaw = subject.rawValue
-            session.topicTag = topicTag.isEmpty ? nil : topicTag
+            if cleanName != originalDisplayName {
+                let subject = CustomTaskResolver.inferSubject(for: cleanName)
+                session.subjectRaw = subject.rawValue
+                session.topicTag = cleanName.isEmpty ? nil : cleanName
+            }
             session.note = note.isEmpty ? nil : note
             session.updatedAt = nowStr
             session.localRevision += 1
@@ -200,29 +263,48 @@ struct HistoryTabView: View {
 
 private struct ManualSessionSheet: View {
     @Environment(\.dismiss) private var dismiss
-    @State private var subject: Subject408 = .DS
-    @State private var minutes: Int = 25
-    @State private var topicTag: String = ""
+    let presetTasks: [String]
+    @State private var taskName: String
+    @State private var minutes: Int = 30
     @State private var note: String = ""
     @State private var validationError: String?
 
-    let onSave: (Subject408, Int, String, String) throws -> Void
+    let onSave: (String, Int, String) throws -> Void
+
+    init(presetTasks: [String], defaultTask: String, onSave: @escaping (String, Int, String) throws -> Void) {
+        self.presetTasks = presetTasks
+        _taskName = State(initialValue: defaultTask)
+        self.onSave = onSave
+    }
 
     var body: some View {
         NavigationStack {
             Form {
-                Picker("科目", selection: $subject) {
-                    ForEach(Subject408.allCases) { s in
-                        Text(s.displayNameZh).tag(s)
+                Section("任务名称") {
+                    TextField("例如：VibeCoding、阅读", text: $taskName)
+                    if !presetTasks.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(presetTasks, id: \.self) { name in
+                                    Button(name) {
+                                        taskName = name
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                }
+                            }
+                        }
                     }
                 }
-                Stepper("时长：\(minutes) 分钟", value: $minutes, in: 1...300)
-                TextField("知识点标签（可选，≤64字）", text: $topicTag)
-                TextField("复盘备注（可选，≤500字）", text: $note)
-                if let validationError {
-                    Text(validationError)
-                        .font(.footnote)
-                        .foregroundStyle(.red)
+                Section("时长与总结") {
+                    Stepper("时长：\(minutes) 分钟", value: $minutes, in: 1...480)
+                    TextField("这段时间做了什么？（可选，≤500字）", text: $note, axis: .vertical)
+                        .lineLimit(3...6)
+                    if let validationError {
+                        Text(validationError)
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                    }
                 }
             }
             .navigationTitle("手动补录")
@@ -232,18 +314,22 @@ private struct ManualSessionSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存") {
-                        let cleanTag = topicTag.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let cleanName = taskName.trimmingCharacters(in: .whitespacesAndNewlines)
                         let cleanNote = note.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if cleanTag.unicodeScalars.count > 64 {
-                            validationError = "知识点标签不能超过 64 字"
+                        if cleanName.isEmpty {
+                            validationError = "请输入任务名称"
+                            return
+                        }
+                        if cleanName.unicodeScalars.count > 64 {
+                            validationError = "任务名称不能超过 64 字"
                             return
                         }
                         if cleanNote.unicodeScalars.count > 500 {
-                            validationError = "复盘备注不能超过 500 字"
+                            validationError = "总结内容不能超过 500 字"
                             return
                         }
                         do {
-                            try onSave(subject, minutes, cleanTag, cleanNote)
+                            try onSave(cleanName, minutes, cleanNote)
                             dismiss()
                         } catch {
                             validationError = "保存失败：\(error.localizedDescription)"
@@ -257,34 +343,60 @@ private struct ManualSessionSheet: View {
 
 private struct EditSessionSheet: View {
     @Environment(\.dismiss) private var dismiss
-    @State private var subject: Subject408
-    @State private var topicTag: String
+    let presetTasks: [String]
+    @State private var taskName: String
     @State private var note: String
     @State private var validationError: String?
 
-    let onSave: (Subject408, String, String) throws -> Void
+    let onSave: (String, String) throws -> Void
+    let onDelete: () -> Void
 
-    init(session: LocalStudySession, onSave: @escaping (Subject408, String, String) throws -> Void) {
-        _subject = State(initialValue: session.subject)
-        _topicTag = State(initialValue: session.topicTag ?? "")
+    init(
+        session: LocalStudySession,
+        presetTasks: [String],
+        onSave: @escaping (String, String) throws -> Void,
+        onDelete: @escaping () -> Void
+    ) {
+        self.presetTasks = presetTasks
+        _taskName = State(initialValue: CustomTaskResolver.displayName(topicTag: session.topicTag, subject: session.subject))
         _note = State(initialValue: session.note ?? "")
         self.onSave = onSave
+        self.onDelete = onDelete
     }
 
     var body: some View {
         NavigationStack {
             Form {
-                Picker("科目", selection: $subject) {
-                    ForEach(Subject408.allCases) { s in
-                        Text(s.displayNameZh).tag(s)
+                Section("任务名称") {
+                    TextField("任务名称（≤64字）", text: $taskName)
+                    if !presetTasks.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(presetTasks, id: \.self) { name in
+                                    Button(name) {
+                                        taskName = name
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                }
+                            }
+                        }
                     }
                 }
-                TextField("知识点标签（≤64字）", text: $topicTag)
-                TextField("复盘备注（≤500字）", text: $note)
-                if let validationError {
-                    Text(validationError)
-                        .font(.footnote)
-                        .foregroundStyle(.red)
+                Section("这段时间做了什么") {
+                    TextField("总结内容（可选，≤500字）", text: $note, axis: .vertical)
+                        .lineLimit(3...6)
+                    if let validationError {
+                        Text(validationError)
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                    }
+                }
+                Section {
+                    Button("删除这条记录", role: .destructive) {
+                        onDelete()
+                        dismiss()
+                    }
                 }
             }
             .navigationTitle("编辑记录")
@@ -294,18 +406,22 @@ private struct EditSessionSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存") {
-                        let cleanTag = topicTag.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let cleanName = taskName.trimmingCharacters(in: .whitespacesAndNewlines)
                         let cleanNote = note.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if cleanTag.unicodeScalars.count > 64 {
-                            validationError = "知识点标签不能超过 64 字"
+                        if cleanName.isEmpty {
+                            validationError = "请输入任务名称"
+                            return
+                        }
+                        if cleanName.unicodeScalars.count > 64 {
+                            validationError = "任务名称不能超过 64 字"
                             return
                         }
                         if cleanNote.unicodeScalars.count > 500 {
-                            validationError = "复盘备注不能超过 500 字"
+                            validationError = "总结内容不能超过 500 字"
                             return
                         }
                         do {
-                            try onSave(subject, cleanTag, cleanNote)
+                            try onSave(cleanName, cleanNote)
                             dismiss()
                         } catch {
                             validationError = "保存失败：\(error.localizedDescription)"

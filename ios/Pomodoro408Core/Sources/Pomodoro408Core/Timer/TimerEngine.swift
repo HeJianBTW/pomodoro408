@@ -187,7 +187,11 @@ public struct TimerEngine: Sendable {
         return .settled(session)
     }
 
-    public func finishEarly(_ active: ActiveTimerState, note: String? = nil) throws -> TimerSettlementResult {
+    public func finishEarly(
+        _ active: ActiveTimerState,
+        note: String? = nil,
+        endedAt: Date? = nil
+    ) throws -> TimerSettlementResult {
         let now = clock.now()
         if case .settled(let expiredSession) = try reconcile(active, at: now, note: note) {
             return .settled(expiredSession)
@@ -196,11 +200,12 @@ public struct TimerEngine: Sendable {
         guard elapsed >= Self.minimumRecordableSeconds else {
             return .discardedTooShort(elapsedSeconds: elapsed)
         }
+        let effectiveEnd = min(now, max(active.startedAt, endedAt ?? now))
         let session = try buildSession(
             active: active,
             status: .COMPLETED,
             actualSeconds: elapsed,
-            endedAt: max(active.startedAt, now),
+            endedAt: effectiveEnd,
             interruptReason: nil,
             note: note,
             settledAt: now

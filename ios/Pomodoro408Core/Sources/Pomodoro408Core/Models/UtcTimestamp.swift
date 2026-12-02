@@ -68,6 +68,44 @@ public enum UtcTimestamp {
         return String(format: "%04d-%02d-%02d", year, month, day)
     }
 
+    public static func localDateTimeString(_ date: Date, timeZone: TimeZone = .current) -> String {
+        let offset = Int64(timeZone.secondsFromGMT(for: date))
+        let totalMillis = Int64((date.timeIntervalSince1970 * 1000.0).rounded())
+        let localSeconds = floorDiv(totalMillis, 1000) + offset
+        let days = floorDiv(localSeconds, 86_400)
+        let secOfDay = Int(localSeconds - days * 86_400)
+        let hour = secOfDay / 3600
+        let minute = (secOfDay % 3600) / 60
+        let second = secOfDay % 60
+        let (year, month, day) = civilFromDays(days)
+        return String(format: "%04d-%02d-%02d %02d:%02d:%02d", year, month, day, hour, minute, second)
+    }
+
+    public static func localTimeString(_ date: Date, timeZone: TimeZone = .current) -> String {
+        let offset = Int64(timeZone.secondsFromGMT(for: date))
+        let totalMillis = Int64((date.timeIntervalSince1970 * 1000.0).rounded())
+        let localSeconds = floorDiv(totalMillis, 1000) + offset
+        let days = floorDiv(localSeconds, 86_400)
+        let secOfDay = Int(localSeconds - days * 86_400)
+        let hour = secOfDay / 3600
+        let minute = (secOfDay % 3600) / 60
+        return String(format: "%02d:%02d", hour, minute)
+    }
+
+    public static func formatUtcToLocalDateTime(_ utcString: String, timeZone: TimeZone = .current) -> String {
+        guard let parsed = try? parse(utcString) else {
+            return utcString
+        }
+        return localDateTimeString(parsed, timeZone: timeZone)
+    }
+
+    public static func formatUtcToLocalTime(_ utcString: String, timeZone: TimeZone = .current) -> String {
+        guard let parsed = try? parse(utcString) else {
+            return utcString
+        }
+        return localTimeString(parsed, timeZone: timeZone)
+    }
+
     public static func parseCalendarDayNumber(_ dateStr: String) -> Int64? {
         let bytes = Array(dateStr.utf8)
         guard bytes.count == 10,

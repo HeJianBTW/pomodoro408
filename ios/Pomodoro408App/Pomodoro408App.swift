@@ -40,7 +40,7 @@ private struct RootTabView: View {
         @Bindable var bindableCoordinator = coordinator
         TabView(selection: $bindableCoordinator.selectedTab) {
             TimerTabView()
-                .tabItem { Label("专注", systemImage: "timer") }
+                .tabItem { Label("计时", systemImage: "stopwatch") }
                 .tag(AppTab.timer)
 
             HistoryTabView()
@@ -50,14 +50,6 @@ private struct RootTabView: View {
             StatsTabView()
                 .tabItem { Label("统计", systemImage: "chart.bar.xaxis") }
                 .tag(AppTab.stats)
-
-            TasksTabView()
-                .tabItem { Label("任务", systemImage: "checklist") }
-                .tag(AppTab.tasks)
-
-            SettingsTabView()
-                .tabItem { Label("设置", systemImage: "gearshape") }
-                .tag(AppTab.settings)
         }
         .onChange(of: scenePhase) { _, newPhase in
             if newPhase == .active {

@@ -4,200 +4,549 @@ import SwiftUI
 
 struct TimerTabView: View {
     @Environment(AppCoordinator.self) private var coordinator
-    @Query(filter: #Predicate<LocalStudyTask> { $0.deletedAt == nil && $0.statusRaw != "DONE" })
-    private var unfinishedTasks: [LocalStudyTask]
+    @Environment(\.colorScheme) private var colorScheme
 
-    @State private var mode: SessionMode = .POMODORO
-    @State private var plannedMinutes: Int = 25
-    @State private var topicTag: String = ""
-    @State private var showInterruptSheet = false
-    @State private var interruptReason: String = ""
-    @State private var interruptError: String?
+    @Query(
+        filter: #Predicate<LocalStudySession> { $0.deletedAt == nil },
+        sort: [SortDescriptor(\LocalStudySession.startedAt, order: .reverse)]
+    )
+    private var sessions: [LocalStudySession]
 
-    private let presets = [25, 45, 50]
+    @Query(filter: #Predicate<LocalStudySession> { $0.syncStateRaw == "PENDING" })
+    private var pendingSessions: [LocalStudySession]
+
+    @State private var showSettingsSheet = false
+    @State private var showNewTaskAlert = false
+    @State private var newTaskName: String = ""
+    @State private var newTaskError: String?
+
+    @State private var showSummarySheet = false
+    @State private var summaryNote: String = ""
+    @State private var summaryError: String?
+    @State private var summaryEndedAt: Date = Date()
+
+    private var todayTotalSeconds: Int {
+        let today = UtcTimestamp.localCalendarDateString(Date(), timeZone: .current)
+        return sessions.reduce(0) { sum, session in
+            guard let started = try? UtcTimestamp.parse(session.startedAt) else { return sum }
+            let day = UtcTimestamp.localCalendarDateString(started, timeZone: .current)
+            return day == today ? sum + session.actualSeconds : sum
+        }
+    }
+
+    private var recentSession: LocalStudySession? {
+        sessions.first
+    }
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 20) {
-                if let active = coordinator.activeTimer {
-                    activeTimerView(active)
-                } else {
-                    setupTimerView
-                }
+            ZStack {
+                MonolithCanvasBackground()
 
-                if let msg = coordinator.lastStatusMessage {
-                    Text(msg)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal)
-                }
-            }
-            .padding()
-            .navigationTitle("专注计时")
-            .sheet(isPresented: $showInterruptSheet) {
-                NavigationStack {
-                    Form {
-                        Section("中断原因（可选，≤128字）") {
-                            TextField("例如：临时接电话 / 思路卡壳", text: $interruptReason)
-                            if let interruptError {
-                                Text(interruptError)
-                                    .font(.footnote)
-                                    .foregroundStyle(.red)
-                            }
+                ScrollView(showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 18) {
+                        headerRow
+                        taskChipsRow
+                        stopwatchCard
+                        if let recent = recentSession {
+                            recentSessionCard(recent)
+                        }
+                        if let msg = coordinator.lastStatusMessage, !msg.isEmpty {
+                            Text(msg)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .center)
+                                .padding(.top, 4)
                         }
                     }
-                    .navigationTitle("中断本次专注")
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("取消") {
-                                interruptError = nil
-                                showInterruptSheet = false
-                            }
+                    .padding(.horizontal, 20)
+                    .padding(.top, 12)
+                    .padding(.bottom, 28)
+                }
+            }
+            .toolbar(.hidden, for: .navigationBar)
+            .sheet(isPresented: $showSettingsSheet) {
+                SettingsTabView()
+            }
+            .sheet(isPresented: $showSummarySheet) {
+                SessionSummarySheet(
+                    taskName: activeTaskDisplayName,
+                    elapsedSeconds: coordinator.elapsedSeconds(at: summaryEndedAt),
+                    startedAt: coordinator.activeTimer?.startedAt ?? summaryEndedAt,
+                    endedAt: summaryEndedAt,
+                    note: $summaryNote,
+                    errorMessage: $summaryError,
+                    onSave: { noteToSave in
+                        if let err = coordinator.finishStopwatch(summaryNote: noteToSave, endedAt: summaryEndedAt) {
+                            summaryError = err
+                        } else {
+                            summaryNote = ""
+                            summaryError = nil
+                            showSummarySheet = false
                         }
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button("确认中断", role: .destructive) {
-                                if let err = coordinator.interruptTimer(reason: interruptReason) {
-                                    interruptError = err
-                                } else {
-                                    interruptError = nil
-                                    interruptReason = ""
-                                    showInterruptSheet = false
+                    },
+                    onDiscard: {
+                        coordinator.discardActiveTimer()
+                        summaryNote = ""
+                        summaryError = nil
+                        showSummarySheet = false
+                    },
+                    onContinue: {
+                        summaryError = nil
+                        showSummarySheet = false
+                        coordinator.resumeTimer()
+                    }
+                )
+            }
+            .alert("新建任务", isPresented: $showNewTaskAlert) {
+                TextField("例如：VibeCoding、阅读、Java 面试", text: $newTaskName)
+                Button("取消", role: .cancel) {
+                    newTaskName = ""
+                    newTaskError = nil
+                }
+                Button("添加") {
+                    if let err = coordinator.addCustomTask(newTaskName) {
+                        newTaskError = err
+                    } else {
+                        newTaskName = ""
+                        newTaskError = nil
+                    }
+                }
+            } message: {
+                Text(newTaskError ?? "自定义一个任务名，随时开始记录时间")
+            }
+        }
+    }
+
+    private var activeTaskDisplayName: String {
+        if let active = coordinator.activeTimer {
+            return CustomTaskResolver.displayName(topicTag: active.topicTag, subject: active.subject)
+        }
+        return coordinator.selectedTaskName
+    }
+
+    private var headerRow: some View {
+        HStack(alignment: .center) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("今天")
+                    .font(.system(size: 30, weight: .bold, design: .default))
+                    .tracking(-0.5)
+                Text("已记录 \(MonolithDurationFormatter.compactChinese(seconds: todayTotalSeconds))")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button {
+                showSettingsSheet = true
+            } label: {
+                Image(systemName: "gearshape")
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(.primary)
+                    .frame(width: 40, height: 40)
+                    .monolithGlassCircle(interactive: true)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("设置")
+        }
+    }
+
+    private var taskChipsRow: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(coordinator.customTasks, id: \.self) { task in
+                    let isSelected = (activeTaskDisplayName == task)
+                    Button {
+                        if coordinator.activeTimer == nil {
+                            coordinator.selectTask(task)
+                        }
+                    } label: {
+                        Text(task)
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .foregroundStyle(isSelected ? (colorScheme == .dark ? Color.black : Color.white) : .primary)
+                            .background {
+                                if isSelected {
+                                    Capsule().fill(colorScheme == .dark ? Color.white : Color(red: 0.09, green: 0.09, blue: 0.11))
                                 }
                             }
-                        }
+                            .modifier(ConditionalGlassCapsule(enabled: !isSelected))
                     }
-                }
-                .presentationDetents([.medium])
-            }
-        }
-    }
-
-    private var setupTimerView: some View {
-        Form {
-            Section("408 科目与标签") {
-                Picker("科目", selection: Binding(
-                    get: { coordinator.selectedSubject },
-                    set: { coordinator.updateSelectedSubject($0) }
-                )) {
-                    ForEach(Subject408.allCases) { subject in
-                        Text(subject.displayNameZh).tag(subject)
-                    }
-                }
-
-                TextField("知识点标签（可选，≤64字）", text: $topicTag)
-
-                Picker("关联备考任务", selection: Binding(
-                    get: { coordinator.selectedTaskId },
-                    set: { coordinator.selectedTaskId = $0 }
-                )) {
-                    Text("不关联任务").tag(String?.none)
-                    ForEach(unfinishedTasks, id: \.id) { task in
-                        Text("[\(task.subject.shortNameZh)] \(task.title)")
-                            .tag(Optional(task.id))
-                    }
-                }
-            }
-
-            Section("计时模式") {
-                Picker("模式", selection: $mode) {
-                    Text("番茄倒计时").tag(SessionMode.POMODORO)
-                    Text("正计时").tag(SessionMode.STOPWATCH)
-                }
-                .pickerStyle(.segmented)
-
-                if mode == .POMODORO {
-                    HStack {
-                        ForEach(presets, id: \.self) { min in
-                            Button("\(min) 分钟") {
-                                plannedMinutes = min
+                    .buttonStyle(.plain)
+                    .opacity(coordinator.activeTimer != nil && !isSelected ? 0.45 : 1.0)
+                    .contextMenu {
+                        if coordinator.customTasks.count > 1 && coordinator.activeTimer == nil {
+                            Button("删除「\(task)」", role: .destructive) {
+                                coordinator.removeCustomTask(task)
                             }
-                            .buttonStyle(.bordered)
-                            .tint(plannedMinutes == min ? .accentColor : .secondary)
                         }
                     }
-                    Stepper("自定义时长：\(plannedMinutes) 分钟", value: $plannedMinutes, in: 1...180)
                 }
-            }
 
-            Section {
-                Button {
-                    let taskTitle = unfinishedTasks.first(where: { $0.id == coordinator.selectedTaskId })?.title
-                    coordinator.startTimer(
-                        mode: mode,
-                        plannedMinutes: mode == .POMODORO ? plannedMinutes : 0,
-                        topicTag: topicTag,
-                        taskTitle: taskTitle
-                    )
-                } label: {
-                    Text("开始专注")
-                        .frame(maxWidth: .infinity)
-                        .font(.headline)
+                if coordinator.activeTimer == nil {
+                    Button {
+                        newTaskName = ""
+                        newTaskError = nil
+                        showNewTaskAlert = true
+                    } label: {
+                        Label("新建", systemImage: "plus")
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .foregroundStyle(.primary)
+                            .monolithGlassCapsule(interactive: true)
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.borderedProminent)
             }
+            .padding(.vertical, 2)
         }
     }
 
-    private func activeTimerView(_ active: ActiveTimerState) -> some View {
+    private var stopwatchCard: some View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
             let now = context.date
-            let remaining = coordinator.remainingSeconds(at: now)
             let elapsed = coordinator.elapsedSeconds(at: now)
-            let displaySeconds = active.mode == .POMODORO ? (remaining ?? 0) : elapsed
+            let active = coordinator.activeTimer
 
-            VStack(spacing: 24) {
-                VStack(spacing: 6) {
-                    Text(active.subject.displayNameZh)
-                        .font(.title2.bold())
-                    if let tag = active.topicTag, !tag.isEmpty {
-                        Text(tag)
+            VStack(alignment: .leading, spacing: 20) {
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(statusDotColor(for: active))
+                        .frame(width: 8, height: 8)
+                    Text(statusHeadline(for: active))
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Spacer()
+                    syncDotButton
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(MonolithDurationFormatter.clockString(seconds: elapsed))
+                        .font(.system(size: 52, weight: .semibold, design: .monospaced))
+                        .monospacedDigit()
+                        .minimumScaleFactor(0.7)
+                        .lineLimit(1)
+                        .contentTransition(.numericText())
+
+                    if let active {
+                        let startStr = UtcTimestamp.localTimeString(active.startedAt, timeZone: .current)
+                        Text("\(startStr) 开始\(active.state == .PAUSED ? " · 已暂停" : "")")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("点击开始记录「\(coordinator.selectedTaskName)」")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                if let active {
+                    HStack(spacing: 12) {
+                        Button {
+                            if active.state == .PAUSED {
+                                coordinator.resumeTimer()
+                            } else {
+                                coordinator.pauseTimer()
+                            }
+                        } label: {
+                            Text(active.state == .PAUSED ? "继续" : "暂停")
+                                .font(.headline)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 50)
+                                .foregroundStyle(.primary)
+                                .monolithGlassCapsule(interactive: true)
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            let stopMoment = Date()
+                            if coordinator.pauseTimer() {
+                                summaryEndedAt = stopMoment
+                                summaryError = nil
+                                showSummarySheet = true
+                            }
+                        } label: {
+                            Text("结束并总结")
+                                .font(.headline)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 50)
+                                .foregroundStyle(colorScheme == .dark ? Color.black : Color.white)
+                                .background(
+                                    Capsule().fill(colorScheme == .dark ? Color.white : Color(red: 0.09, green: 0.09, blue: 0.11))
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                } else {
+                    Button {
+                        coordinator.startStopwatch(taskName: coordinator.selectedTaskName)
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "play.fill")
+                                .font(.subheadline)
+                            Text("开始计时")
+                                .font(.headline)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 52)
+                        .foregroundStyle(colorScheme == .dark ? Color.black : Color.white)
+                        .background(
+                            Capsule().fill(colorScheme == .dark ? Color.white : Color(red: 0.09, green: 0.09, blue: 0.11))
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(22)
+            .monolithGlassCard(cornerRadius: 28)
+        }
+    }
+
+    private func recentSessionCard(_ session: LocalStudySession) -> some View {
+        let taskName = CustomTaskResolver.displayName(topicTag: session.topicTag, subject: session.subject)
+        let startStr = UtcTimestamp.formatUtcToLocalTime(session.startedAt)
+        let endStr = UtcTimestamp.formatUtcToLocalTime(session.endedAt)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("最近一条")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text("\(startStr) – \(endStr)")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            HStack(alignment: .firstTextBaseline) {
+                Text(taskName)
+                    .font(.headline)
+                Spacer()
+                Text(MonolithDurationFormatter.compactChinese(seconds: session.actualSeconds))
+                    .font(.subheadline.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            if let note = session.note, !note.isEmpty {
+                Text(note)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+        }
+        .padding(18)
+        .monolithGlassCard(cornerRadius: 22)
+    }
+
+    private var syncDotButton: some View {
+        Button {
+            Task { await coordinator.syncNow(silent: false) }
+        } label: {
+            Group {
+                if coordinator.isSyncing {
+                    ProgressView()
+                        .controlSize(.mini)
+                } else {
+                    Circle()
+                        .fill(syncIndicatorColor)
+                        .frame(width: 8, height: 8)
+                }
+            }
+            .frame(width: 24, height: 24)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("同步状态")
+    }
+
+    private var syncIndicatorColor: Color {
+        if !coordinator.isCloudConfigured {
+            return Color.gray.opacity(0.45)
+        }
+        if case .failed = coordinator.autoSyncState {
+            return .red
+        }
+        if !pendingSessions.isEmpty {
+            return .orange
+        }
+        return .green
+    }
+
+    private func statusDotColor(for active: ActiveTimerState?) -> Color {
+        guard let active else { return .secondary.opacity(0.5) }
+        return active.state == .PAUSED ? .orange : .green
+    }
+
+    private func statusHeadline(for active: ActiveTimerState?) -> String {
+        guard let active else { return "准备就绪 · \(coordinator.selectedTaskName)" }
+        let name = CustomTaskResolver.displayName(topicTag: active.topicTag, subject: active.subject)
+        return active.state == .PAUSED ? "已暂停 · \(name)" : "正在进行 · \(name)"
+    }
+}
+
+private struct ConditionalGlassCapsule: ViewModifier {
+    let enabled: Bool
+    func body(content: Content) -> some View {
+        if enabled {
+            content.monolithGlassCapsule(interactive: true)
+        } else {
+            content
+        }
+    }
+}
+
+private struct SessionSummarySheet: View {
+    @Environment(\.colorScheme) private var colorScheme
+    let taskName: String
+    let elapsedSeconds: Int
+    let startedAt: Date
+    let endedAt: Date
+    @Binding var note: String
+    @Binding var errorMessage: String?
+
+    let onSave: (String?) -> Void
+    let onDiscard: () -> Void
+    let onContinue: () -> Void
+
+    private let quickTags = ["#写代码", "#调试", "#刷题", "#复盘", "#阅读"]
+    private var isTooShort: Bool { elapsedSeconds < TimerEngine.minimumRecordableSeconds }
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                MonolithCanvasBackground()
+
+                VStack(alignment: .leading, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(isTooShort ? "本次计时不足 1 分钟" : "这段时间做了什么？")
+                            .font(.title3.bold())
+                        let startStr = UtcTimestamp.localTimeString(startedAt, timeZone: .current)
+                        let endStr = UtcTimestamp.localTimeString(endedAt, timeZone: .current)
+                        Text("\(taskName) · \(MonolithDurationFormatter.compactChinese(seconds: elapsedSeconds)) · \(startStr) – \(endStr)")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }
-                    Text(active.state == .PAUSED ? "已暂停" : (active.mode == .POMODORO ? "倒计时进行中" : "正计时进行中"))
-                        .font(.caption)
-                        .foregroundStyle(active.state == .PAUSED ? .orange : .green)
-                }
 
-                Text(formatClock(displaySeconds))
-                    .font(.system(size: 64, weight: .bold, design: .rounded).monospacedDigit())
-                    .onChange(of: remaining) { _, newVal in
-                        if let newVal, newVal == 0, active.state == .RUNNING {
-                            coordinator.loadAndReconcileActiveTimer()
+                    if isTooShort {
+                        Text("有效时长需满 1 分钟才会被记录到历史并上传云端。你可以继续计时，或者直接放弃本次记录。")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .padding(16)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .monolithGlassCard(cornerRadius: 18)
+
+                        Spacer()
+
+                        VStack(spacing: 10) {
+                            Button {
+                                onContinue()
+                            } label: {
+                                Text("继续计时")
+                                    .font(.headline)
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 50)
+                                    .foregroundStyle(colorScheme == .dark ? Color.black : Color.white)
+                                    .background(
+                                        Capsule().fill(colorScheme == .dark ? Color.white : Color(red: 0.09, green: 0.09, blue: 0.11))
+                                    )
+                            }
+                            .buttonStyle(.plain)
+
+                            Button(role: .destructive) {
+                                onDiscard()
+                            } label: {
+                                Text("放弃本次计时")
+                                    .font(.subheadline.weight(.semibold))
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 44)
+                            }
+                        }
+                    } else {
+                        ZStack(alignment: .topLeading) {
+                            if note.isEmpty {
+                                Text("随手记一句刚才推进了什么、解决了什么问题…（可留空）")
+                                    .font(.body)
+                                    .foregroundStyle(.secondary.opacity(0.75))
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 14)
+                            }
+                            TextEditor(text: $note)
+                                .scrollContentBackground(.hidden)
+                                .font(.body)
+                                .padding(10)
+                                .frame(minHeight: 120, maxHeight: 160)
+                        }
+                        .monolithGlassCard(cornerRadius: 20)
+
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(quickTags, id: \.self) { tag in
+                                    Button(tag) {
+                                        if note.isEmpty {
+                                            note = "\(tag) "
+                                        } else if !note.contains(tag) {
+                                            note += note.hasSuffix(" ") ? "\(tag) " : " \(tag) "
+                                        }
+                                    }
+                                    .font(.caption.weight(.medium))
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 6)
+                                    .foregroundStyle(.primary)
+                                    .monolithGlassCapsule(interactive: true)
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+
+                        if let errorMessage {
+                            Text(errorMessage)
+                                .font(.footnote)
+                                .foregroundStyle(.red)
+                        }
+
+                        Spacer()
+
+                        VStack(spacing: 10) {
+                            Button {
+                                onSave(note)
+                            } label: {
+                                Text("完成保存")
+                                    .font(.headline)
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 52)
+                                    .foregroundStyle(colorScheme == .dark ? Color.black : Color.white)
+                                    .background(
+                                        Capsule().fill(colorScheme == .dark ? Color.white : Color(red: 0.09, green: 0.09, blue: 0.11))
+                                    )
+                            }
+                            .buttonStyle(.plain)
+
+                            HStack {
+                                Button("继续计时") {
+                                    onContinue()
+                                }
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+
+                                Spacer()
+
+                                Button("跳过总结直接保存") {
+                                    onSave(nil)
+                                }
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                            }
+                            .padding(.horizontal, 6)
+
+                            Text("保存后将自动静默上传云端")
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                                .padding(.top, 2)
                         }
                     }
-
-                HStack(spacing: 16) {
-                    if active.state == .RUNNING {
-                        Button("暂停") { coordinator.pauseTimer() }
-                            .buttonStyle(.bordered)
-                    } else {
-                        Button("继续") { coordinator.resumeTimer() }
-                            .buttonStyle(.borderedProminent)
-                    }
-
-                    Button("提前完成") { coordinator.finishEarly() }
-                        .buttonStyle(.bordered)
-
-                    Button("中断放弃", role: .destructive) {
-                        interruptError = nil
-                        showInterruptSheet = true
-                    }
-                        .buttonStyle(.bordered)
                 }
+                .padding(22)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
         }
-    }
-
-    private func formatClock(_ totalSeconds: Int) -> String {
-        let hrs = totalSeconds / 3600
-        let mins = (totalSeconds % 3600) / 60
-        let secs = totalSeconds % 60
-        if hrs > 0 {
-            return String(format: "%d:%02d:%02d", hrs, mins, secs)
-        }
-        return String(format: "%02d:%02d", mins, secs)
     }
 }

@@ -13,11 +13,12 @@ final class LiveActivityManager {
     func start(for active: ActiveTimerState, taskTitle: String?, expectedEndDate: Date?) {
         #if canImport(ActivityKit)
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
+        let displayTitle = CustomTaskResolver.displayName(topicTag: active.topicTag, subject: active.subject)
         let attributes = PomodoroActivityAttributes(
             sessionId: active.sessionId,
             subjectCode: active.subject.rawValue,
-            subjectNameZh: active.subject.displayNameZh,
-            topicTag: active.topicTag,
+            subjectNameZh: displayTitle,
+            topicTag: nil,
             taskTitle: taskTitle,
             isCountdown: active.mode == .POMODORO
         )
