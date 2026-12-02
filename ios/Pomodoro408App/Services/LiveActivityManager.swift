@@ -6,10 +6,6 @@ import ActivityKit
 
 @MainActor
 final class LiveActivityManager {
-    #if canImport(ActivityKit)
-    private var currentActivity: Activity<PomodoroActivityAttributes>?
-    #endif
-
     func start(for active: ActiveTimerState, taskTitle: String?, expectedEndDate: Date?) {
         #if canImport(ActivityKit)
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
@@ -24,33 +20,30 @@ final class LiveActivityManager {
         )
         let contentState = makeContentState(for: active, expectedEndDate: expectedEndDate)
         let content = ActivityContent(state: contentState, staleDate: expectedEndDate)
-        currentActivity = try? Activity.request(attributes: attributes, content: content, pushType: nil)
+        _ = try? Activity.request(attributes: attributes, content: content, pushType: nil)
         #endif
     }
 
     func update(for active: ActiveTimerState, expectedEndDate: Date?) {
         #if canImport(ActivityKit)
-        let targetActivity = currentActivity
-            ?? Activity<PomodoroActivityAttributes>.activities.first(where: { $0.attributes.sessionId == active.sessionId })
-        guard let activity = targetActivity else { return }
-        currentActivity = activity
+        let sessionId = active.sessionId
         let contentState = makeContentState(for: active, expectedEndDate: expectedEndDate)
-        let content = ActivityContent(state: contentState, staleDate: expectedEndDate)
-        Task {
-            await activity.update(content)
+        Task.detached {
+            let content = ActivityContent(state: contentState, staleDate: expectedEndDate)
+            for activity in Activity<PomodoroActivityAttributes>.activities where activity.attributes.sessionId == sessionId {
+                await activity.update(content)
+            }
         }
         #endif
     }
 
     func endAll(for sessionId: String?) {
         #if canImport(ActivityKit)
-        let activities = Activity<PomodoroActivityAttributes>.activities.filter {
-            sessionId == nil || $0.attributes.sessionId == sessionId
-        }
-        currentActivity = nil
-        for activity in activities {
-            Task {
-                await activity.end(nil, dismissalPolicy: .immediate)
+        Task.detached {
+            for activity in Activity<PomodoroActivityAttributes>.activities {
+                if sessionId == nil || activity.attributes.sessionId == sessionId {
+                    await activity.end(nil, dismissalPolicy: .immediate)
+                }
             }
         }
         #endif
