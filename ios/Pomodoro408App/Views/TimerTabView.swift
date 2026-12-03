@@ -143,8 +143,7 @@ struct TimerTabView: View {
         HStack(alignment: .center) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("今天")
-                    .font(.system(.largeTitle, design: .serif))
-                    .fontWeight(.medium)
+                    .font(.custom("Songti SC", size: 34, relativeTo: .largeTitle))
                 Text("已专注 \(MonolithDurationFormatter.compactChinese(seconds: todayTotalSeconds))")
                     .font(.subheadline)
                     .monospacedDigit()
