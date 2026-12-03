@@ -143,7 +143,7 @@ struct TimerTabView: View {
         HStack(alignment: .center) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("今天")
-                    .font(.custom("Songti SC", size: 34, relativeTo: .largeTitle))
+                    .font(.custom("HiraMinProN-W3", size: 34, relativeTo: .largeTitle))
                 Text("已专注 \(MonolithDurationFormatter.compactChinese(seconds: todayTotalSeconds))")
                     .font(.subheadline)
                     .monospacedDigit()
@@ -265,8 +265,14 @@ struct TimerTabView: View {
             }
 
             VStack(spacing: 6) {
-                TimelineView(.periodic(from: .now, by: 1), paused: !isRunning) { context in
-                    MonolithClockText(seconds: coordinator.elapsedSeconds(at: context.date))
+                Group {
+                    if isRunning {
+                        TimelineView(.periodic(from: .now, by: 1)) { context in
+                            MonolithClockText(seconds: coordinator.elapsedSeconds(at: context.date))
+                        }
+                    } else {
+                        MonolithClockText(seconds: coordinator.elapsedSeconds(at: Date()))
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .center)
                 .padding(.vertical, 6)
