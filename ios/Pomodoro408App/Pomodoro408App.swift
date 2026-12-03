@@ -51,6 +51,12 @@ private struct RootTabView: View {
                 .tabItem { Label("统计", systemImage: "chart.bar.xaxis") }
                 .tag(AppTab.stats)
         }
+        .onOpenURL { url in
+            if url.scheme == "pomodoro408" {
+                coordinator.selectedTab = .timer
+                coordinator.isSettingsPresented = false
+            }
+        }
         .onChange(of: scenePhase) { _, newPhase in
             if newPhase == .active {
                 coordinator.loadAndReconcileActiveTimer()

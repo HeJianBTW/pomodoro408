@@ -22,6 +22,19 @@
     <string>$(CURRENT_PROJECT_VERSION)</string>
     <key>NSSupportsLiveActivities</key>
     <true/>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeRole</key>
+            <string>Editor</string>
+            <key>CFBundleURLName</key>
+            <string>com.pomodoro408.app</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>pomodoro408</string>
+            </array>
+        </dict>
+    </array>
     <key>UILaunchScreen</key>
     <dict/>
     <key>UISupportedInterfaceOrientations</key>

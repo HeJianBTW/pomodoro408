@@ -33,54 +33,31 @@ struct MonolithCanvasBackground: View {
 
 private struct MonolithGlassCardModifier: ViewModifier {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.displayScale) private var displayScale
     let cornerRadius: CGFloat
 
     func body(content: Content) -> some View {
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, *) {
-            content
-                .glassEffect(.regular, in: .rect(cornerRadius: cornerRadius))
-        } else {
-            fallback(content)
-        }
-        #else
-        fallback(content)
-        #endif
-    }
-
-    @ViewBuilder
-    private func fallback(_ content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         content
-            .background(.ultraThinMaterial, in: shape)
-            .overlay(
-                shape.stroke(
-                    LinearGradient(
-                        colors: colorScheme == .dark
-                            ? [Color.white.opacity(0.26), Color.white.opacity(0.06)]
-                            : [Color.white.opacity(0.92), Color.white.opacity(0.32)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    lineWidth: 1
-                )
-            )
-            .shadow(
-                color: colorScheme == .dark ? Color.black.opacity(0.36) : Color.black.opacity(0.06),
-                radius: 18,
-                x: 0,
-                y: 8
-            )
+            .background {
+                shape
+                    .fill(Color(uiColor: .secondarySystemGroupedBackground))
+                    .shadow(color: .black.opacity(colorScheme == .dark ? 0.24 : 0.07), radius: 8, y: 3)
+                    .overlay {
+                        shape.strokeBorder(Color(uiColor: .separator), lineWidth: 1 / displayScale)
+                    }
+            }
     }
 }
 
 private struct MonolithGlassCapsuleModifier: ViewModifier {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     let interactive: Bool
 
     func body(content: Content) -> some View {
         #if compiler(>=6.2)
-        if #available(iOS 26.0, *) {
+        if #available(iOS 26.0, *), !reduceTransparency {
             if interactive {
                 content.glassEffect(.regular.interactive(), in: .capsule)
             } else {
@@ -94,16 +71,16 @@ private struct MonolithGlassCapsuleModifier: ViewModifier {
         #endif
     }
 
-    @ViewBuilder
     private func fallback(_ content: Content) -> some View {
-        content
-            .background(.ultraThinMaterial, in: Capsule())
-            .overlay(
-                Capsule().stroke(
-                    colorScheme == .dark ? Color.white.opacity(0.22) : Color.white.opacity(0.85),
-                    lineWidth: 1
-                )
-            )
+        let fill = reduceTransparency
+            ? AnyShapeStyle(Color(uiColor: .secondarySystemGroupedBackground))
+            : AnyShapeStyle(.ultraThinMaterial)
+        let border = reduceTransparency
+            ? Color(uiColor: .opaqueSeparator)
+            : (colorScheme == .dark ? Color.white.opacity(0.22) : Color.white.opacity(0.85))
+        return content
+            .background(fill, in: Capsule())
+            .overlay(Capsule().strokeBorder(border, lineWidth: 1))
             .shadow(
                 color: colorScheme == .dark ? Color.black.opacity(0.28) : Color.black.opacity(0.05),
                 radius: 10,
@@ -115,11 +92,12 @@ private struct MonolithGlassCapsuleModifier: ViewModifier {
 
 private struct MonolithGlassCircleModifier: ViewModifier {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     let interactive: Bool
 
     func body(content: Content) -> some View {
         #if compiler(>=6.2)
-        if #available(iOS 26.0, *) {
+        if #available(iOS 26.0, *), !reduceTransparency {
             if interactive {
                 content.glassEffect(.regular.interactive(), in: .circle)
             } else {
@@ -133,21 +111,59 @@ private struct MonolithGlassCircleModifier: ViewModifier {
         #endif
     }
 
-    @ViewBuilder
     private func fallback(_ content: Content) -> some View {
-        content
-            .background(.ultraThinMaterial, in: Circle())
-            .overlay(
-                Circle().stroke(
-                    colorScheme == .dark ? Color.white.opacity(0.22) : Color.white.opacity(0.85),
-                    lineWidth: 1
-                )
-            )
+        let fill = reduceTransparency
+            ? AnyShapeStyle(Color(uiColor: .secondarySystemGroupedBackground))
+            : AnyShapeStyle(.ultraThinMaterial)
+        let border = reduceTransparency
+            ? Color(uiColor: .opaqueSeparator)
+            : (colorScheme == .dark ? Color.white.opacity(0.22) : Color.white.opacity(0.85))
+        return content
+            .background(fill, in: Circle())
+            .overlay(Circle().strokeBorder(border, lineWidth: 1))
             .shadow(
                 color: colorScheme == .dark ? Color.black.opacity(0.28) : Color.black.opacity(0.05),
                 radius: 8,
                 x: 0,
                 y: 3
+            )
+    }
+}
+
+struct MonolithGlassGroup<Content: View>: View {
+    private let spacing: CGFloat
+    private let content: Content
+
+    init(spacing: CGFloat = 12, @ViewBuilder content: () -> Content) {
+        self.spacing = spacing
+        self.content = content()
+    }
+
+    var body: some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            GlassEffectContainer(spacing: spacing) { content }
+        } else {
+            content
+        }
+        #else
+        content
+        #endif
+    }
+}
+
+struct MonolithPressButtonStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    init() {}
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1.0)
+            .opacity(configuration.isPressed ? 0.82 : 1.0)
+            .animation(
+                reduceMotion ? .easeInOut(duration: 0.12) : .spring(response: 0.25, dampingFraction: 0.78),
+                value: configuration.isPressed
             )
     }
 }

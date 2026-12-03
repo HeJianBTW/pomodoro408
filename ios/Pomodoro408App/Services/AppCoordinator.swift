@@ -20,6 +20,7 @@ enum AutoSyncBannerState: Equatable {
 @Observable
 final class AppCoordinator {
     var selectedTab: AppTab = .timer
+    var isSettingsPresented = false
     var selectedSubject: Subject408
     var selectedTaskName: String
     var customTasks: [String]

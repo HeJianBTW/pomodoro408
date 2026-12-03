@@ -4,6 +4,8 @@ import WidgetKit
 import ActivityKit
 
 struct PomodoroLiveActivityWidget: Widget {
+    private static let timerURL = URL(string: "pomodoro408://timer")
+
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: PomodoroActivityAttributes.self) { context in
             // Lock Screen / Notification Center Banner
@@ -40,8 +42,8 @@ struct PomodoroLiveActivityWidget: Widget {
                     .multilineTextAlignment(.trailing)
                     .frame(maxWidth: 118, alignment: .trailing)
             }
-            .padding(.horizontal, 18)
-            .padding(.vertical, 14)
+            .padding(14)
+            .widgetURL(Self.timerURL)
             .activitySystemActionForegroundColor(accentColor(for: context))
         } dynamicIsland: { context in
             DynamicIsland {
@@ -93,6 +95,7 @@ struct PomodoroLiveActivityWidget: Widget {
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(accentColor(for: context))
             }
+            .widgetURL(Self.timerURL)
             .keylineTint(accentColor(for: context))
         }
     }
