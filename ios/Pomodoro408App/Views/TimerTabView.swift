@@ -249,105 +249,114 @@ struct TimerTabView: View {
     }
 
     private var stopwatchCard: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { context in
-            let now = context.date
-            let elapsed = coordinator.elapsedSeconds(at: now)
-            let active = coordinator.activeTimer
+        let active = coordinator.activeTimer
+        let isRunning = (active?.state == .RUNNING)
 
-            VStack(alignment: .leading, spacing: 20) {
-                HStack(spacing: 8) {
-                    Circle()
-                        .fill(statusDotColor(for: active))
-                        .frame(width: 8, height: 8)
-                    Text(statusHeadline(for: active))
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                    Spacer()
-                    syncDotButton
+        return VStack(alignment: .leading, spacing: 20) {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(statusDotColor(for: active))
+                    .frame(width: 8, height: 8)
+                Text(statusHeadline(for: active))
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer()
+                syncDotButton
+            }
+
+            VStack(spacing: 6) {
+                TimelineView(.periodic(from: .now, by: 1), paused: !isRunning) { context in
+                    MonolithClockText(seconds: coordinator.elapsedSeconds(at: context.date))
                 }
-
-                VStack(spacing: 6) {
-                    MonolithClockText(seconds: elapsed)
-                        .frame(maxWidth: .infinity, alignment: .center)
-                        .padding(.vertical, 6)
-
-                    if let active {
-                        let startStr = UtcTimestamp.localTimeString(active.startedAt, timeZone: .current)
-                        Text(active.state == .PAUSED ? "\(startStr) 开始 · 已暂停" : "\(startStr) 开始")
-                            .font(.caption)
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
-                    }
-                }
+                .frame(maxWidth: .infinity, alignment: .center)
+                .padding(.vertical, 6)
 
                 if let active {
-                    MonolithGlassGroup(spacing: 12) {
-                        HStack(spacing: 12) {
-                            Button {
-                                withAnimation(MonolithMotion.controlSpring(reduceMotion: reduceMotion)) {
-                                    if active.state == .PAUSED {
-                                        coordinator.resumeTimer()
-                                    } else {
-                                        coordinator.pauseTimer()
-                                    }
-                                }
-                            } label: {
-                                Text(active.state == .PAUSED ? "继续" : "暂停")
-                                    .font(.headline)
-                                    .frame(maxWidth: .infinity)
-                                    .frame(height: 50)
-                                    .foregroundStyle(.primary)
-                                    .monolithGlassCapsule(interactive: true)
-                            }
-                            .buttonStyle(MonolithPressButtonStyle())
-                            .transition(reduceMotion ? .opacity : .scale(scale: 0.92).combined(with: .opacity))
+                    let startStr = UtcTimestamp.localTimeString(active.startedAt, timeZone: .current)
+                    Text(active.state == .PAUSED ? "\(startStr) 开始 · 已暂停" : "\(startStr) 开始")
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+            }
 
-                            Button {
-                                let stopMoment = Date()
-                                if coordinator.pauseTimer() {
-                                    summaryEndedAt = stopMoment
-                                    summaryError = nil
-                                    showSummarySheet = true
-                                }
-                            } label: {
-                                Text("结束并总结")
-                                    .font(.headline)
-                                    .frame(maxWidth: .infinity)
-                                    .frame(height: 50)
-                                    .foregroundStyle(colorScheme == .dark ? Color.black : Color.white)
-                                    .background(
-                                        Capsule()
-                                            .fill(colorScheme == .dark ? Color.white : Color(red: 0.09, green: 0.09, blue: 0.11))
-                                            .modifier(ConditionalMatchedGeometry(id: "primaryTimerAction", namespace: timerControlNamespace, enabled: !reduceMotion))
-                                    )
-                            }
-                            .buttonStyle(MonolithPressButtonStyle())
-                        }
-                    }
-                } else {
+            if let active {
+                HStack(spacing: 12) {
                     Button {
                         withAnimation(MonolithMotion.controlSpring(reduceMotion: reduceMotion)) {
-                            coordinator.startStopwatch(taskName: coordinator.selectedTaskName)
+                            if active.state == .PAUSED {
+                                coordinator.resumeTimer()
+                            } else {
+                                coordinator.pauseTimer()
+                            }
                         }
                     } label: {
-                        Text("开始专注")
+                        Text(active.state == .PAUSED ? "继续" : "暂停")
                             .font(.headline)
                             .frame(maxWidth: .infinity)
-                            .frame(height: 52)
+                            .frame(height: 50)
+                            .foregroundStyle(.primary)
+                            .background {
+                                Capsule()
+                                    .fill(colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.05))
+                                    .overlay {
+                                        Capsule().strokeBorder(
+                                            colorScheme == .dark ? Color.white.opacity(0.12) : Color.black.opacity(0.08),
+                                            lineWidth: 0.75
+                                        )
+                                    }
+                            }
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(MonolithPressButtonStyle())
+                    .transition(reduceMotion ? .opacity : .scale(scale: 0.92).combined(with: .opacity))
+
+                    Button {
+                        let stopMoment = Date()
+                        if coordinator.pauseTimer() {
+                            summaryEndedAt = stopMoment
+                            summaryError = nil
+                            showSummarySheet = true
+                        }
+                    } label: {
+                        Text("结束并总结")
+                            .font(.headline)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 50)
                             .foregroundStyle(colorScheme == .dark ? Color(red: 0.08, green: 0.08, blue: 0.10) : Color.white)
                             .background(
                                 Capsule()
                                     .fill(colorScheme == .dark ? Color(red: 0.95, green: 0.95, blue: 0.96) : Color(red: 0.11, green: 0.11, blue: 0.12))
                                     .modifier(ConditionalMatchedGeometry(id: "primaryTimerAction", namespace: timerControlNamespace, enabled: !reduceMotion))
                             )
+                            .contentShape(Capsule())
                     }
                     .buttonStyle(MonolithPressButtonStyle())
                 }
+            } else {
+                Button {
+                    withAnimation(MonolithMotion.controlSpring(reduceMotion: reduceMotion)) {
+                        coordinator.startStopwatch(taskName: coordinator.selectedTaskName)
+                    }
+                } label: {
+                    Text("开始专注")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 52)
+                        .foregroundStyle(colorScheme == .dark ? Color(red: 0.08, green: 0.08, blue: 0.10) : Color.white)
+                        .background(
+                            Capsule()
+                                .fill(colorScheme == .dark ? Color(red: 0.95, green: 0.95, blue: 0.96) : Color(red: 0.11, green: 0.11, blue: 0.12))
+                                .modifier(ConditionalMatchedGeometry(id: "primaryTimerAction", namespace: timerControlNamespace, enabled: !reduceMotion))
+                        )
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(MonolithPressButtonStyle())
             }
-            .padding(22)
-            .monolithGlassCard(cornerRadius: 28)
         }
+        .padding(22)
+        .monolithGlassCard(cornerRadius: 28)
     }
 
     private func recentSessionCard(_ session: LocalStudySession) -> some View {
