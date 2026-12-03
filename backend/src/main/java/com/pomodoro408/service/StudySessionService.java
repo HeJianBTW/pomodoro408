@@ -114,7 +114,7 @@ public class StudySessionService {
             throw ApiException.validation("endedAt must be >= startedAt");
         }
         String interruptReason = DomainValidator.optionalText(cmd.interruptReason(), "interruptReason", 128);
-        String note = DomainValidator.optionalText(cmd.note(), "note", 500);
+        String note = DomainValidator.optionalUnlimitedText(cmd.note());
         SessionSource source = cmd.source() == null ? SessionSource.API : cmd.source();
 
         String now = UtcTime.nowString();
@@ -217,7 +217,7 @@ public class StudySessionService {
                 : existing.interruptReason();
 
         String note = cmd.note().isPresent()
-                ? DomainValidator.optionalText(cmd.note().getValue(), "note", 500)
+                ? DomainValidator.optionalUnlimitedText(cmd.note().getValue())
                 : existing.note();
 
         String now = UtcTime.nowString();
@@ -292,7 +292,7 @@ public class StudySessionService {
         }
         String topicTag = DomainValidator.optionalText(topicTagRaw, "topicTag", 64);
         String taskId = DomainValidator.optionalUuid(taskIdRaw, "taskId");
-        String note = DomainValidator.optionalText(noteRaw, "note", 500);
+        String note = DomainValidator.optionalUnlimitedText(noteRaw);
         int actualSeconds = actualMinutes * 60;
 
         boolean hasClientRequestId = clientRequestIdRaw != null;

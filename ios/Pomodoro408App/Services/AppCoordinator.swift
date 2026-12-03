@@ -248,9 +248,6 @@ final class AppCoordinator {
         }
         let trimmedNote = summaryNote?.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanNote = (trimmedNote?.isEmpty == false) ? trimmedNote : nil
-        if let cleanNote, cleanNote.unicodeScalars.count > 500 {
-            return "总结内容不能超过 500 字"
-        }
         do {
             switch try timerEngine.finishEarly(current, note: cleanNote, endedAt: endedAt) {
             case .settled(let session):

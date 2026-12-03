@@ -311,7 +311,7 @@ private struct ManualSessionSheet: View {
                 }
                 Section("时长与总结") {
                     Stepper("时长：\(minutes) 分钟", value: $minutes, in: 1...480)
-                    TextField("这段时间做了什么？（可选，≤500字）", text: $note, axis: .vertical)
+                    TextField("这段时间做了什么？（可选）", text: $note, axis: .vertical)
                         .lineLimit(3...6)
                     if let validationError {
                         Text(validationError)
@@ -335,10 +335,6 @@ private struct ManualSessionSheet: View {
                         }
                         if cleanName.unicodeScalars.count > 64 {
                             validationError = "任务名称不能超过 64 字"
-                            return
-                        }
-                        if cleanNote.unicodeScalars.count > 500 {
-                            validationError = "总结内容不能超过 500 字"
                             return
                         }
                         do {
@@ -397,7 +393,7 @@ private struct EditSessionSheet: View {
                     }
                 }
                 Section("这段时间做了什么") {
-                    TextField("总结内容（可选，≤500字）", text: $note, axis: .vertical)
+                    TextField("总结内容（可选）", text: $note, axis: .vertical)
                         .lineLimit(3...6)
                     if let validationError {
                         Text(validationError)
@@ -427,10 +423,6 @@ private struct EditSessionSheet: View {
                         }
                         if cleanName.unicodeScalars.count > 64 {
                             validationError = "任务名称不能超过 64 字"
-                            return
-                        }
-                        if cleanNote.unicodeScalars.count > 500 {
-                            validationError = "总结内容不能超过 500 字"
                             return
                         }
                         do {

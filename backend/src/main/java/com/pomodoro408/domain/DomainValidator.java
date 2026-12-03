@@ -59,6 +59,10 @@ public final class DomainValidator {
         return value;
     }
 
+    public static String optionalUnlimitedText(String value) {
+        return value;
+    }
+
     public static LocalDate parseDate(String value, String fieldName) {
         if (value == null || !STRICT_DATE_PATTERN.matcher(value).matches()) {
             throw ApiException.validation(fieldName + " must match yyyy-MM-dd");

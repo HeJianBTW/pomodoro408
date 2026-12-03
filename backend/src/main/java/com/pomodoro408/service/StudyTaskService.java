@@ -74,7 +74,7 @@ public class StudyTaskService {
         }
         int manualAdj = cmd.manualPomodoroAdjustment() == null ? 0 : cmd.manualPomodoroAdjustment();
         String dueDate = DomainValidator.optionalDateString(cmd.dueDate(), "dueDate");
-        String note = DomainValidator.optionalText(cmd.note(), "note", 500);
+        String note = DomainValidator.optionalUnlimitedText(cmd.note());
 
         String now = UtcTime.nowString();
         long seq = syncSequenceRepository.nextSeq();
@@ -140,7 +140,7 @@ public class StudyTaskService {
                 : existing.dueDate();
 
         String note = cmd.note().isPresent()
-                ? DomainValidator.optionalText(cmd.note().getValue(), "note", 500)
+                ? DomainValidator.optionalUnlimitedText(cmd.note().getValue())
                 : existing.note();
 
         String now = UtcTime.nowString();

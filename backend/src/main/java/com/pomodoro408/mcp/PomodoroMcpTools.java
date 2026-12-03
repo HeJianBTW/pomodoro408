@@ -71,7 +71,7 @@ public class PomodoroMcpTools {
             @ToolParam(required = false, description = "Start UTC timestamp yyyy-MM-dd'T'HH:mm:ss.SSS'Z'") String startedAt,
             @ToolParam(required = false, description = "Topic tag <= 64 chars") String topicTag,
             @ToolParam(required = false, description = "Associated task UUID") String taskId,
-            @ToolParam(required = false, description = "Study note <= 500 chars") String note,
+            @ToolParam(required = false, description = "Optional study note") String note,
             @ToolParam(required = false, description = "Idempotency UUID used as session id") String clientRequestId) {
         return execute(() -> sessionService.logMcpSession(
                 parseRequiredEnum(Subject.class, subject, "subject"),
@@ -89,7 +89,7 @@ public class PomodoroMcpTools {
             @ToolParam(required = false, description = "Subject: DS, CO, OS, CN, GENERAL") String subject,
             @ToolParam(required = false, description = "Topic tag <= 64 chars") String topicTag,
             @ToolParam(required = false, description = "Actual study minutes >= 1") Integer actualMinutes,
-            @ToolParam(required = false, description = "Study note <= 500 chars") String note) {
+            @ToolParam(required = false, description = "Optional study note") String note) {
         return execute(() -> sessionService.updateMcpSession(
                 id,
                 subject == null ? null : parseRequiredEnum(Subject.class, subject, "subject"),
@@ -123,7 +123,7 @@ public class PomodoroMcpTools {
             @ToolParam(required = false, description = "Topic tag <= 64 chars") String topicTag,
             @ToolParam(required = false, description = "Estimated pomodoros >= 0, default 1") Integer estimatedPomodoros,
             @ToolParam(required = false, description = "Due date yyyy-MM-dd") String dueDate,
-            @ToolParam(required = false, description = "Task note <= 500 chars") String note) {
+            @ToolParam(required = false, description = "Optional task note") String note) {
         return execute(() -> taskService.createTask(new CreateTaskCommand(
                 null,
                 title,
@@ -146,7 +146,7 @@ public class PomodoroMcpTools {
             @ToolParam(required = false, description = "Estimated pomodoros >= 0") Integer estimatedPomodoros,
             @ToolParam(required = false, description = "Manual pomodoro adjustment (signed integer)") Integer manualPomodoroAdjustment,
             @ToolParam(required = false, description = "Due date yyyy-MM-dd") String dueDate,
-            @ToolParam(required = false, description = "Task note <= 500 chars") String note,
+            @ToolParam(required = false, description = "Optional task note") String note,
             @ToolParam(required = false, description = "Set true to soft-delete the task") Boolean deleted) {
         return execute(() -> {
             if (Boolean.TRUE.equals(deleted)) {

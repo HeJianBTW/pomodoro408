@@ -265,7 +265,7 @@ private struct TaskEditorSheet: View {
                 Stepper("预计番茄数：\(estimatedPomodoros)", value: $estimatedPomodoros, in: 0...100)
                 TextField("章节/知识点标签（可选，≤64字）", text: $topicTag)
                 TextField("截止日期 yyyy-MM-dd（可选）", text: $dueDate)
-                TextField("备注（可选，≤500字）", text: $note)
+                TextField("备注（可选）", text: $note)
                 if let validationError {
                     Text(validationError)
                         .font(.footnote)
@@ -294,10 +294,6 @@ private struct TaskEditorSheet: View {
                         }
                         if !cleanDue.isEmpty && UtcTimestamp.parseCalendarDayNumber(cleanDue) == nil {
                             validationError = "截止日期必须为合法日历日期 yyyy-MM-dd"
-                            return
-                        }
-                        if cleanNote.unicodeScalars.count > 500 {
-                            validationError = "备注不能超过 500 字"
                             return
                         }
                         do {

@@ -250,7 +250,7 @@ public class SyncService {
             }
             int manualAdj = item.manualPomodoroAdjustment() == null ? 0 : item.manualPomodoroAdjustment();
             String dueDate = DomainValidator.optionalDateString(item.dueDate(), "dueDate");
-            String note = DomainValidator.optionalText(item.note(), "note", 500);
+            String note = DomainValidator.optionalUnlimitedText(item.note());
             Instant createdAt = DomainValidator.parseUtc(item.createdAt(), "createdAt");
             Instant updatedAt = DomainValidator.parseUtc(item.updatedAt(), "updatedAt");
             String deletedAt = item.deletedAt() == null
@@ -319,7 +319,7 @@ public class SyncService {
                 throw ApiException.validation("endedAt must be >= startedAt");
             }
             String interruptReason = DomainValidator.optionalText(item.interruptReason(), "interruptReason", 128);
-            String note = DomainValidator.optionalText(item.note(), "note", 500);
+            String note = DomainValidator.optionalUnlimitedText(item.note());
             if (item.source() == null) {
                 throw ApiException.validation("source is required");
             }
