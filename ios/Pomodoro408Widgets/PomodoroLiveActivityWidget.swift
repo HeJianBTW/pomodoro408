@@ -5,6 +5,10 @@ import ActivityKit
 
 struct PomodoroLiveActivityWidget: Widget {
     private static let timerURL = URL(string: "pomodoro408://timer")
+    /// User's exact Mist Ice Blue (#A8C9E8)
+    private static let iceBlue = Color(red: 168.0 / 255.0, green: 201.0 / 255.0, blue: 232.0 / 255.0)
+    /// Soft warm amber for paused state (#E8C59A)
+    private static let warmAmber = Color(red: 232.0 / 255.0, green: 197.0 / 255.0, blue: 154.0 / 255.0)
 
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: PomodoroActivityAttributes.self) { context in
@@ -27,7 +31,7 @@ struct PomodoroLiveActivityWidget: Widget {
                         Circle()
                             .fill(accentColor(for: context))
                             .frame(width: 6, height: 6)
-                        Text(context.state.isPaused ? "已暂停" : "正计时进行中")
+                        Text(context.state.isPaused ? "已暂停" : "专注中")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -36,15 +40,15 @@ struct PomodoroLiveActivityWidget: Widget {
                 Spacer(minLength: 8)
 
                 timerText(for: context)
-                    .font(.system(size: 28, weight: .semibold, design: .monospaced))
+                    .font(.system(size: 28, weight: .regular, design: .default))
                     .monospacedDigit()
-                    .foregroundStyle(context.state.isPaused ? .orange : .primary)
+                    .foregroundStyle(context.state.isPaused ? Self.warmAmber : .primary)
                     .multilineTextAlignment(.trailing)
                     .frame(maxWidth: 118, alignment: .trailing)
             }
             .padding(14)
-            .widgetURL(Self.timerURL)
             .activitySystemActionForegroundColor(accentColor(for: context))
+            .widgetURL(Self.timerURL)
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
@@ -67,9 +71,9 @@ struct PomodoroLiveActivityWidget: Widget {
                 DynamicIslandExpandedRegion(.bottom) {
                     HStack(alignment: .lastTextBaseline) {
                         timerText(for: context)
-                            .font(.system(size: 32, weight: .semibold, design: .monospaced))
+                            .font(.system(size: 32, weight: .light, design: .default))
                             .monospacedDigit()
-                            .foregroundStyle(context.state.isPaused ? .orange : .white)
+                            .foregroundStyle(context.state.isPaused ? Self.warmAmber : .white)
                         Spacer()
                         Image(systemName: context.state.isPaused ? "pause.circle.fill" : "stopwatch.fill")
                             .font(.title3)
@@ -80,23 +84,23 @@ struct PomodoroLiveActivityWidget: Widget {
                 }
             } compactLeading: {
                 Image(systemName: context.state.isPaused ? "pause.circle.fill" : "stopwatch.fill")
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(accentColor(for: context))
                     .padding(.leading, 2)
             } compactTrailing: {
                 timerText(for: context)
-                    .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                    .font(.system(size: 13, weight: .medium, design: .default))
                     .monospacedDigit()
                     .foregroundStyle(accentColor(for: context))
                     .multilineTextAlignment(.trailing)
                     .frame(width: 44, alignment: .trailing)
             } minimal: {
                 Image(systemName: context.state.isPaused ? "pause.fill" : "stopwatch.fill")
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(accentColor(for: context))
             }
-            .widgetURL(Self.timerURL)
             .keylineTint(accentColor(for: context))
+            .widgetURL(Self.timerURL)
         }
     }
 
@@ -111,7 +115,7 @@ struct PomodoroLiveActivityWidget: Widget {
     }
 
     private func accentColor(for context: ActivityViewContext<PomodoroActivityAttributes>) -> Color {
-        context.state.isPaused ? .orange : .green
+        context.state.isPaused ? Self.warmAmber : Self.iceBlue
     }
 
     @ViewBuilder

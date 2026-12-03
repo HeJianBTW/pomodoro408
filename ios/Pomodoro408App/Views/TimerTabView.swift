@@ -51,22 +51,25 @@ struct TimerTabView: View {
                 MonolithCanvasBackground()
 
                 ScrollView(showsIndicators: false) {
-                    VStack(alignment: .leading, spacing: 18) {
+                    VStack(alignment: .leading, spacing: 16) {
                         headerRow
+                            .padding(.horizontal, 20)
                         taskChipsRow
                         stopwatchCard
+                            .padding(.horizontal, 20)
                         if let recent = recentSession {
                             recentSessionCard(recent)
+                                .padding(.horizontal, 20)
                         }
                         if let msg = coordinator.lastStatusMessage, !msg.isEmpty {
                             Text(msg)
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                                 .frame(maxWidth: .infinity, alignment: .center)
+                                .padding(.horizontal, 20)
                                 .padding(.top, 4)
                         }
                     }
-                    .padding(.horizontal, 20)
                     .padding(.top, 12)
                     .padding(.bottom, 28)
                 }
@@ -140,9 +143,11 @@ struct TimerTabView: View {
         HStack(alignment: .center) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("今天")
-                    .font(.largeTitle.bold())
-                Text("已记录 \(MonolithDurationFormatter.compactChinese(seconds: todayTotalSeconds))")
+                    .font(.system(.largeTitle, design: .serif))
+                    .fontWeight(.medium)
+                Text("已专注 \(MonolithDurationFormatter.compactChinese(seconds: todayTotalSeconds))")
                     .font(.subheadline)
+                    .monospacedDigit()
                     .foregroundStyle(.secondary)
             }
             Spacer()
@@ -162,66 +167,85 @@ struct TimerTabView: View {
     }
 
     private var taskChipsRow: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            MonolithGlassGroup(spacing: 8) {
-                HStack(spacing: 8) {
-                    ForEach(coordinator.customTasks, id: \.self) { task in
-                        let isSelected = (activeTaskDisplayName == task)
-                        Button {
-                            if coordinator.activeTimer == nil {
-                                withAnimation(MonolithMotion.pillSpring(reduceMotion: reduceMotion)) {
-                                    coordinator.selectTask(task)
-                                }
-                            }
-                        } label: {
-                            Text(task)
-                                .font(.subheadline.weight(.semibold))
-                                .padding(.horizontal, 14)
-                                .frame(minHeight: 38)
-                                .foregroundStyle(isSelected ? (colorScheme == .dark ? Color.black : Color.white) : .primary)
-                                .background {
-                                    if isSelected {
-                                        Capsule()
-                                            .fill(colorScheme == .dark ? Color.white : Color(red: 0.09, green: 0.09, blue: 0.11))
-                                            .modifier(ConditionalMatchedGeometry(id: "selectedTaskPill", namespace: taskChipNamespace, enabled: !reduceMotion))
-                                    }
-                                }
-                                .modifier(ConditionalGlassCapsule(enabled: !isSelected))
-                                .frame(minWidth: 44, minHeight: 44)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(MonolithPressButtonStyle())
-                        .opacity(coordinator.activeTimer != nil && !isSelected ? 0.45 : 1.0)
-                        .contextMenu {
-                            if coordinator.customTasks.count > 1 && coordinator.activeTimer == nil {
-                                Button("删除「\(task)」", role: .destructive) {
-                                    coordinator.removeCustomTask(task)
-                                }
-                            }
-                        }
-                    }
+        let idleFill = colorScheme == .dark ? Color.white.opacity(0.065) : Color.white.opacity(0.72)
+        let idleBorder = colorScheme == .dark ? Color.white.opacity(0.09) : Color.black.opacity(0.06)
+        let activeFill = colorScheme == .dark ? Color(red: 0.95, green: 0.95, blue: 0.96) : Color(red: 0.11, green: 0.11, blue: 0.12)
+        let activeForeground = colorScheme == .dark ? Color(red: 0.08, green: 0.08, blue: 0.10) : Color.white
 
-                    if coordinator.activeTimer == nil {
-                        Button {
-                            newTaskName = ""
-                            newTaskError = nil
-                            showNewTaskAlert = true
-                        } label: {
-                            Label("新建", systemImage: "plus")
-                                .font(.subheadline.weight(.semibold))
-                                .padding(.horizontal, 14)
-                                .frame(minHeight: 38)
-                                .foregroundStyle(.primary)
-                                .monolithGlassCapsule(interactive: true)
-                                .frame(minWidth: 44, minHeight: 44)
-                                .contentShape(Rectangle())
+        return ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(coordinator.customTasks, id: \.self) { task in
+                    let isSelected = (activeTaskDisplayName == task)
+                    Button {
+                        if coordinator.activeTimer == nil {
+                            withAnimation(MonolithMotion.pillSpring(reduceMotion: reduceMotion)) {
+                                coordinator.selectTask(task)
+                            }
                         }
-                        .buttonStyle(MonolithPressButtonStyle())
+                    } label: {
+                        Text(task)
+                            .font(.subheadline.weight(isSelected ? .semibold : .medium))
+                            .padding(.horizontal, 14)
+                            .frame(minHeight: 36)
+                            .foregroundStyle(isSelected ? activeForeground : .primary)
+                            .background {
+                                Capsule()
+                                    .fill(isSelected ? activeFill : idleFill)
+                                    .overlay {
+                                        if !isSelected {
+                                            Capsule().strokeBorder(idleBorder, lineWidth: 0.75)
+                                        }
+                                    }
+                            }
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(MonolithPressButtonStyle())
+                    .opacity(coordinator.activeTimer != nil && !isSelected ? 0.45 : 1.0)
+                    .contextMenu {
+                        if coordinator.customTasks.count > 1 && coordinator.activeTimer == nil {
+                            Button("删除「\(task)」", role: .destructive) {
+                                coordinator.removeCustomTask(task)
+                            }
+                        }
                     }
                 }
-                .padding(.vertical, 2)
+
+                if coordinator.activeTimer == nil {
+                    Button {
+                        newTaskName = ""
+                        newTaskError = nil
+                        showNewTaskAlert = true
+                    } label: {
+                        Label("新建", systemImage: "plus")
+                            .font(.subheadline.weight(.medium))
+                            .padding(.horizontal, 14)
+                            .frame(minHeight: 36)
+                            .foregroundStyle(.secondary)
+                            .background {
+                                Capsule()
+                                    .fill(idleFill)
+                                    .overlay {
+                                        Capsule().strokeBorder(idleBorder, lineWidth: 0.75)
+                                    }
+                            }
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(MonolithPressButtonStyle())
+                }
             }
         }
+        .contentMargins(.horizontal, 20, for: .scrollContent)
+        .mask(
+            HStack(spacing: 0) {
+                LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing)
+                    .frame(width: 16)
+                Color.black
+                LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+                    .frame(width: 16)
+            }
+        )
     }
 
     private var stopwatchCard: some View {
@@ -243,22 +267,16 @@ struct TimerTabView: View {
                     syncDotButton
                 }
 
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(MonolithDurationFormatter.clockString(seconds: elapsed))
-                        .font(.system(size: 52, weight: .semibold, design: .monospaced))
-                        .monospacedDigit()
-                        .minimumScaleFactor(0.7)
-                        .lineLimit(1)
-                        .contentTransition(.numericText())
+                VStack(spacing: 6) {
+                    MonolithClockText(seconds: elapsed)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .padding(.vertical, 6)
 
                     if let active {
                         let startStr = UtcTimestamp.localTimeString(active.startedAt, timeZone: .current)
-                        Text("\(startStr) 开始\(active.state == .PAUSED ? " · 已暂停" : "")")
+                        Text(active.state == .PAUSED ? "\(startStr) 开始 · 已暂停" : "\(startStr) 开始")
                             .font(.caption)
-                            .foregroundStyle(.secondary)
-                    } else {
-                        Text("点击开始记录「\(coordinator.selectedTaskName)」")
-                            .font(.caption)
+                            .monospacedDigit()
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -313,20 +331,16 @@ struct TimerTabView: View {
                             coordinator.startStopwatch(taskName: coordinator.selectedTaskName)
                         }
                     } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: "play.fill")
-                                .font(.subheadline)
-                            Text("开始计时")
-                                .font(.headline)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 52)
-                        .foregroundStyle(colorScheme == .dark ? Color.black : Color.white)
-                        .background(
-                            Capsule()
-                                .fill(colorScheme == .dark ? Color.white : Color(red: 0.09, green: 0.09, blue: 0.11))
-                                .modifier(ConditionalMatchedGeometry(id: "primaryTimerAction", namespace: timerControlNamespace, enabled: !reduceMotion))
-                        )
+                        Text("开始专注")
+                            .font(.headline)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 52)
+                            .foregroundStyle(colorScheme == .dark ? Color(red: 0.08, green: 0.08, blue: 0.10) : Color.white)
+                            .background(
+                                Capsule()
+                                    .fill(colorScheme == .dark ? Color(red: 0.95, green: 0.95, blue: 0.96) : Color(red: 0.11, green: 0.11, blue: 0.12))
+                                    .modifier(ConditionalMatchedGeometry(id: "primaryTimerAction", namespace: timerControlNamespace, enabled: !reduceMotion))
+                            )
                     }
                     .buttonStyle(MonolithPressButtonStyle())
                 }
@@ -340,22 +354,14 @@ struct TimerTabView: View {
         let taskName = CustomTaskResolver.displayName(topicTag: session.topicTag, subject: session.subject)
         let startStr = UtcTimestamp.formatUtcToLocalTime(session.startedAt)
         let endStr = UtcTimestamp.formatUtcToLocalTime(session.endedAt)
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("最近一条")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Text("\(startStr) – \(endStr)")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-            }
+        return VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline) {
                 Text(taskName)
-                    .font(.headline)
-                Spacer()
-                Text(MonolithDurationFormatter.compactChinese(seconds: session.actualSeconds))
-                    .font(.subheadline.weight(.semibold).monospacedDigit())
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+                Text("\(MonolithDurationFormatter.compactChinese(seconds: session.actualSeconds)) · \(startStr) – \(endStr)")
+                    .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
             if let note = session.note, !note.isEmpty {
@@ -432,20 +438,19 @@ struct TimerTabView: View {
             return .red
         }
         if pendingUploadCount > 0 {
-            return .orange
+            return MonolithPalette.warmAmber
         }
-        return .green
+        return MonolithPalette.accent(for: colorScheme)
     }
 
     private func statusDotColor(for active: ActiveTimerState?) -> Color {
-        guard let active else { return .secondary.opacity(0.5) }
-        return active.state == .PAUSED ? .orange : .green
+        guard let active else { return .secondary.opacity(0.45) }
+        return active.state == .PAUSED ? MonolithPalette.warmAmber : MonolithPalette.accent(for: colorScheme)
     }
 
     private func statusHeadline(for active: ActiveTimerState?) -> String {
-        guard let active else { return "准备就绪 · \(coordinator.selectedTaskName)" }
-        let name = CustomTaskResolver.displayName(topicTag: active.topicTag, subject: active.subject)
-        return active.state == .PAUSED ? "已暂停 · \(name)" : "正在进行 · \(name)"
+        guard let active else { return coordinator.selectedTaskName }
+        return CustomTaskResolver.displayName(topicTag: active.topicTag, subject: active.subject)
     }
 }
 

@@ -5,6 +5,7 @@ import SwiftUI
 struct HistoryTabView: View {
     @Environment(AppCoordinator.self) private var coordinator
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var historyZoomNamespace
 
@@ -182,11 +183,11 @@ struct HistoryTabView: View {
         case .SYNCED:
             Image(systemName: "checkmark.circle.fill")
                 .font(.caption)
-                .foregroundStyle(.green.opacity(0.8))
+                .foregroundStyle(MonolithPalette.accent(for: colorScheme))
         case .PENDING:
             Image(systemName: "arrow.triangle.2.circlepath")
                 .font(.caption)
-                .foregroundStyle(.orange)
+                .foregroundStyle(MonolithPalette.warmAmber)
         case .FAILED:
             Image(systemName: "exclamationmark.circle.fill")
                 .font(.caption)

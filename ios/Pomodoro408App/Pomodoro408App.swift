@@ -35,6 +35,7 @@ struct Pomodoro408App: App {
 private struct RootTabView: View {
     @Environment(AppCoordinator.self) private var coordinator
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         @Bindable var bindableCoordinator = coordinator
@@ -51,6 +52,7 @@ private struct RootTabView: View {
                 .tabItem { Label("统计", systemImage: "chart.bar.xaxis") }
                 .tag(AppTab.stats)
         }
+        .tint(MonolithPalette.accent(for: colorScheme))
         .onOpenURL { url in
             if url.scheme == "pomodoro408" {
                 coordinator.selectedTab = .timer
