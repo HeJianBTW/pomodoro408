@@ -70,8 +70,8 @@ struct ReviewTabView: View {
 
                 if segment == .pending {
                     pendingDeckArea
-                        .padding(.horizontal, 4)
-                        .ignoresSafeArea(.container, edges: .bottom)
+                        .padding(.horizontal, 6)
+                        .padding(.bottom, 14)
                 } else {
                     reviewedListArea
                         .padding(.horizontal, 12)
@@ -273,7 +273,7 @@ struct ReviewTabView: View {
         .scaleEffect(isFront ? 1.0 : max(0.92, 1.0 - CGFloat(stackIndex) * 0.04))
         .offset(
             x: isFront ? dragOffsetX : 0,
-            y: isFront ? 0 : CGFloat(stackIndex) * 7
+            y: isFront ? 0 : CGFloat(stackIndex) * 5
         )
         .rotationEffect(.degrees(isFront && !reduceMotion ? Double(dragOffsetX / 24.0) : 0))
         .opacity(isFront ? 1.0 : max(0.32, 1.0 - Double(stackIndex) * 0.34))

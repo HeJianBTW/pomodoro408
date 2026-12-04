@@ -22,6 +22,7 @@ struct ReviewHtmlWebView: UIViewRepresentable {
             ? UIColor(red: 27.0 / 255.0, green: 28.0 / 255.0, blue: 32.0 / 255.0, alpha: 1)
             : UIColor.secondarySystemGroupedBackground
         webView.backgroundColor = bgColor
+        webView.underPageBackgroundColor = bgColor
         webView.scrollView.backgroundColor = bgColor
         webView.scrollView.showsHorizontalScrollIndicator = false
         webView.scrollView.alwaysBounceHorizontal = false
@@ -35,6 +36,7 @@ struct ReviewHtmlWebView: UIViewRepresentable {
             ? UIColor(red: 27.0 / 255.0, green: 28.0 / 255.0, blue: 32.0 / 255.0, alpha: 1)
             : UIColor.secondarySystemGroupedBackground
         webView.backgroundColor = bgColor
+        webView.underPageBackgroundColor = bgColor
         webView.scrollView.backgroundColor = bgColor
 
         let key = "\(colorScheme == .dark ? "dark" : "light")::\(html.hashValue)::\(html.count)"
@@ -77,13 +79,16 @@ struct ReviewHtmlWebView: UIViewRepresentable {
           max-width: 100% !important;
           overflow-x: hidden !important;
           font-size: 16px !important;
+          line-height: 1.68 !important;
           -webkit-text-size-adjust: 100%;
         }
         main {
-          padding: 16px 14px 104px !important;
+          padding: 16px 14px 28px !important;
           max-width: 100% !important;
-          zoom: 1.08;
         }
+        h1 { font-size: 22px !important; line-height: 1.32 !important; }
+        h2 { font-size: 17px !important; line-height: 1.38 !important; }
+        p, li, summary, .lede, .callout, .quiz-ans { font-size: 15px !important; }
         .fig {
           background: transparent !important;
           border: none !important;
