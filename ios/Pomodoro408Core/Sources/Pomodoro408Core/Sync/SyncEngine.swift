@@ -123,6 +123,16 @@ public actor SyncEngine {
                 )
                 return .unauthorized(msg)
             case .clientError(let status, let code, let msg, let details):
+                // Clock skew and rate-limit/timeout 4xx are transient environment issues: keep records PENDING.
+                if code == "CLOCK_SKEW_TOO_LARGE" || status == 408 || status == 429 {
+                    try await store.markSyncFailure(
+                        taskRevisions: [:],
+                        sessionRevisions: [:],
+                        message: msg,
+                        isClientError: false
+                    )
+                    return .clientError(statusCode: status, code: code, message: msg)
+                }
                 if code == "SYNC_ITEM_ERROR",
                    let entityType = details["entityType"],
                    let failedId = details["id"] {

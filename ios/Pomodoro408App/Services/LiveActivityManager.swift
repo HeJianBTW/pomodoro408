@@ -6,6 +6,8 @@ import ActivityKit
 
 @MainActor
 final class LiveActivityManager {
+    private var serialTask: Task<Void, Never>?
+
     func start(for active: ActiveTimerState, taskTitle: String?, expectedEndDate: Date?) {
         #if canImport(ActivityKit)
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
@@ -28,7 +30,7 @@ final class LiveActivityManager {
         #if canImport(ActivityKit)
         let sessionId = active.sessionId
         let contentState = makeContentState(for: active, expectedEndDate: expectedEndDate)
-        Task.detached {
+        enqueue {
             let content = ActivityContent(state: contentState, staleDate: expectedEndDate)
             for activity in Activity<PomodoroActivityAttributes>.activities where activity.attributes.sessionId == sessionId {
                 await activity.update(content)
@@ -39,7 +41,7 @@ final class LiveActivityManager {
 
     func endAll(for sessionId: String?) {
         #if canImport(ActivityKit)
-        Task.detached {
+        enqueue {
             for activity in Activity<PomodoroActivityAttributes>.activities {
                 if sessionId == nil || activity.attributes.sessionId == sessionId {
                     await activity.end(nil, dismissalPolicy: .immediate)
@@ -47,6 +49,14 @@ final class LiveActivityManager {
             }
         }
         #endif
+    }
+
+    private func enqueue(_ operation: @escaping @Sendable () async -> Void) {
+        let previous = serialTask
+        serialTask = Task.detached {
+            await previous?.value
+            await operation()
+        }
     }
 
     #if canImport(ActivityKit)

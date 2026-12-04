@@ -60,7 +60,7 @@ struct SettingsTabView: View {
                         .autocorrectionDisabled()
 
                     Button("保存 Token") {
-                        if KeychainTokenStore.saveToken(tokenInput) {
+                        if coordinator.saveToken(tokenInput) {
                             pingResultMessage = "Token 已安全写入 Keychain"
                         } else {
                             pingResultMessage = "写入 Keychain 失败，请重试"
@@ -68,7 +68,7 @@ struct SettingsTabView: View {
                     }
 
                     Button {
-                        guard KeychainTokenStore.saveToken(tokenInput) else {
+                        guard coordinator.saveToken(tokenInput) else {
                             pingResultMessage = "写入 Keychain 失败，已取消连接测试"
                             return
                         }

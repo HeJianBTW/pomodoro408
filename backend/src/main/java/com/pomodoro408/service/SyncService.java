@@ -1,6 +1,7 @@
 package com.pomodoro408.service;
 
 import com.pomodoro408.api.ApiException;
+import com.pomodoro408.api.ErrorCode;
 import com.pomodoro408.domain.DomainValidator;
 import com.pomodoro408.domain.ReviewStatus;
 import com.pomodoro408.domain.SessionMode;
@@ -21,7 +22,6 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -66,24 +66,24 @@ public class SyncService {
         String serverTime = UtcTime.format(serverNow);
         Instant maxAllowedUpdatedAt = serverNow.plus(MAX_CLOCK_SKEW);
 
-        List<ValidatedTask> validatedTasks = new ArrayList<>(incomingTasks.size());
+        List<StudyTaskRow> validatedTasks = new ArrayList<>(incomingTasks.size());
         for (SyncTaskItem item : incomingTasks) {
             validatedTasks.add(validateTaskItem(item, maxAllowedUpdatedAt, serverTime));
         }
-        List<ValidatedSession> validatedSessions = new ArrayList<>(incomingSessions.size());
+        List<StudySessionDto> validatedSessions = new ArrayList<>(incomingSessions.size());
         for (SyncSessionItem item : incomingSessions) {
             validatedSessions.add(validateSessionItem(item, maxAllowedUpdatedAt, serverTime));
         }
 
         List<String> acceptedTaskIds = new ArrayList<>();
         Map<String, StudyTaskRow> conflictTasks = new LinkedHashMap<>();
-        for (ValidatedTask incoming : validatedTasks) {
+        for (StudyTaskRow incoming : validatedTasks) {
             processTask(incoming, acceptedTaskIds, conflictTasks);
         }
 
         List<String> acceptedSessionIds = new ArrayList<>();
         Map<String, StudySessionDto> conflictSessions = new LinkedHashMap<>();
-        for (ValidatedSession incoming : validatedSessions) {
+        for (StudySessionDto incoming : validatedSessions) {
             processSession(incoming, acceptedSessionIds, conflictSessions);
         }
 
@@ -126,12 +126,11 @@ public class SyncService {
     }
 
     private void processTask(
-            ValidatedTask incoming, List<String> acceptedTaskIds, Map<String, StudyTaskRow> conflictTasks) {
+            StudyTaskRow incoming, List<String> acceptedTaskIds, Map<String, StudyTaskRow> conflictTasks) {
         Optional<StudyTaskRow> existingOpt = taskRepository.findById(incoming.id());
         if (existingOpt.isEmpty()) {
             long seq = syncSequenceRepository.nextSeq();
-            StudyTaskRow row = incoming.toRow(seq);
-            taskRepository.insert(row);
+            taskRepository.insert(withTaskMeta(incoming, incoming.createdAt(), seq));
             acceptedTaskIds.add(incoming.id());
             return;
         }
@@ -148,24 +147,10 @@ public class SyncService {
         int cmp = incoming.updatedAt().compareTo(existing.updatedAt());
         if (cmp > 0) {
             long seq = syncSequenceRepository.nextSeq();
-            StudyTaskRow updated = new StudyTaskRow(
-                    existing.id(),
-                    incoming.title(),
-                    incoming.subject(),
-                    incoming.topicTag(),
-                    incoming.status(),
-                    incoming.estimatedPomodoros(),
-                    incoming.manualPomodoroAdjustment(),
-                    incoming.dueDate(),
-                    incoming.note(),
-                    existing.createdAt(),
-                    incoming.updatedAt(),
-                    seq,
-                    incoming.deletedAt());
-            taskRepository.update(updated);
+            taskRepository.update(withTaskMeta(incoming, existing.createdAt(), seq));
             acceptedTaskIds.add(incoming.id());
         } else {
-            if (cmp == 0 && matchesTaskContent(incoming, existing)) {
+            if (cmp == 0 && withTaskMeta(incoming, existing.createdAt(), existing.syncSeq()).equals(existing)) {
                 acceptedTaskIds.add(incoming.id());
             }
             conflictTasks.put(existing.id(), existing);
@@ -173,7 +158,7 @@ public class SyncService {
     }
 
     private void processSession(
-            ValidatedSession incoming,
+            StudySessionDto incoming,
             List<String> acceptedSessionIds,
             Map<String, StudySessionDto> conflictSessions) {
         if (incoming.taskId() != null && !taskRepository.existsById(incoming.taskId())) {
@@ -184,8 +169,7 @@ public class SyncService {
         Optional<StudySessionDto> existingOpt = sessionRepository.findById(incoming.id());
         if (existingOpt.isEmpty()) {
             long seq = syncSequenceRepository.nextSeq();
-            StudySessionDto row = incoming.toDto(seq);
-            sessionRepository.insert(row);
+            sessionRepository.insert(incoming.withSyncSeq(seq));
             acceptedSessionIds.add(incoming.id());
             return;
         }
@@ -202,48 +186,77 @@ public class SyncService {
         int cmp = incoming.updatedAt().compareTo(existing.updatedAt());
         if (cmp > 0) {
             long seq = syncSequenceRepository.nextSeq();
-            // Preserve server-attached reviewHtml if an older client sends null reviewHtml
-            String mergedReviewHtml = incoming.reviewHtml() != null ? incoming.reviewHtml() : existing.reviewHtml();
-            ReviewStatus mergedReviewStatus = incoming.reviewStatus() != null
-                    ? incoming.reviewStatus()
-                    : (mergedReviewHtml != null ? existing.reviewStatus() : null);
-            int mergedReviewCount = Math.max(incoming.reviewCount(), existing.reviewCount());
-            String mergedLastReviewedAt = incoming.lastReviewedAt() != null
-                    ? incoming.lastReviewedAt()
-                    : existing.lastReviewedAt();
-            StudySessionDto updated = new StudySessionDto(
-                    existing.id(),
-                    incoming.subject(),
-                    incoming.topicTag(),
-                    incoming.taskId(),
-                    incoming.mode(),
-                    incoming.status(),
-                    incoming.plannedMinutes(),
-                    incoming.actualSeconds(),
-                    incoming.startedAt(),
-                    incoming.endedAt(),
-                    incoming.interruptReason(),
-                    incoming.note(),
-                    incoming.source(),
-                    existing.createdAt(),
-                    incoming.updatedAt(),
-                    seq,
-                    incoming.deletedAt(),
-                    mergedReviewHtml,
-                    mergedReviewStatus,
-                    mergedReviewCount,
-                    mergedLastReviewedAt);
-            sessionRepository.update(updated);
+            sessionRepository.update(mergeSession(incoming, existing, seq));
             acceptedSessionIds.add(incoming.id());
         } else {
-            if (cmp == 0 && matchesSessionContent(incoming, existing)) {
+            if (cmp == 0 && mergeSession(incoming, existing, existing.syncSeq()).equals(existing)) {
                 acceptedSessionIds.add(incoming.id());
             }
             conflictSessions.put(existing.id(), existing);
         }
     }
 
-    private ValidatedTask validateTaskItem(
+    private StudySessionDto mergeSession(StudySessionDto incoming, StudySessionDto existing, long seq) {
+        // Server-owned reviewHtml is authoritative whenever present, preventing stale client HTML overwrites
+        // and letting clients omit reviewHtml on upload.
+        String mergedReviewHtml = existing.reviewHtml() != null ? existing.reviewHtml() : incoming.reviewHtml();
+        ReviewStatus mergedReviewStatus;
+        int mergedReviewCount;
+        String mergedLastReviewedAt;
+
+        if (incoming.reviewStatus() == null) {
+            // Client has not seen review metadata yet (e.g. offline note edit before pulling HTML): preserve server review state.
+            mergedReviewStatus = existing.reviewStatus();
+            mergedReviewCount = existing.reviewCount();
+            mergedLastReviewedAt = existing.lastReviewedAt();
+        } else if (incoming.reviewStatus() == ReviewStatus.PENDING && existing.reviewStatus() == ReviewStatus.REVIEWED) {
+            // Explicit client undo / reset from REVIEWED back to PENDING: honor client's decremented count & restored timestamp.
+            mergedReviewStatus = ReviewStatus.PENDING;
+            mergedReviewCount = incoming.reviewCount();
+            mergedLastReviewedAt = incoming.lastReviewedAt();
+        } else {
+            mergedReviewStatus = incoming.reviewStatus();
+            mergedReviewCount = Math.max(incoming.reviewCount(), existing.reviewCount());
+            mergedLastReviewedAt = maxIsoTimestamp(incoming.lastReviewedAt(), existing.lastReviewedAt());
+        }
+
+        return incoming.withIdentityAndReview(
+                existing.createdAt(),
+                seq,
+                mergedReviewHtml,
+                mergedReviewStatus,
+                mergedReviewCount,
+                mergedLastReviewedAt);
+    }
+
+    private static String maxIsoTimestamp(String a, String b) {
+        if (a == null) {
+            return b;
+        }
+        if (b == null) {
+            return a;
+        }
+        return a.compareTo(b) >= 0 ? a : b;
+    }
+
+    private static StudyTaskRow withTaskMeta(StudyTaskRow row, String createdAt, long seq) {
+        return new StudyTaskRow(
+                row.id(),
+                row.title(),
+                row.subject(),
+                row.topicTag(),
+                row.status(),
+                row.estimatedPomodoros(),
+                row.manualPomodoroAdjustment(),
+                row.dueDate(),
+                row.note(),
+                createdAt,
+                row.updatedAt(),
+                seq,
+                row.deletedAt());
+    }
+
+    private StudyTaskRow validateTaskItem(
             SyncTaskItem item, Instant maxAllowedUpdatedAt, String serverTime) {
         if (item == null) {
             throw ApiException.syncItemError("task", "", "Task item must not be null");
@@ -271,16 +284,8 @@ public class SyncService {
                     ? null
                     : UtcTime.format(DomainValidator.parseUtc(item.deletedAt(), "deletedAt"));
 
-            if (updatedAt.isAfter(maxAllowedUpdatedAt)) {
-                throw ApiException.clockSkew(
-                        "Client updatedAt exceeds server time + 5 minutes",
-                        Map.of(
-                                "entityType", "task",
-                                "id", id,
-                                "updatedAt", UtcTime.format(updatedAt),
-                                "serverTime", serverTime));
-            }
-            return new ValidatedTask(
+            checkClockSkew("task", id, updatedAt, maxAllowedUpdatedAt, serverTime);
+            return new StudyTaskRow(
                     id,
                     title,
                     item.subject(),
@@ -292,16 +297,14 @@ public class SyncService {
                     note,
                     UtcTime.format(createdAt),
                     UtcTime.format(updatedAt),
+                    0L,
                     deletedAt);
         } catch (ApiException ex) {
-            if (ex.getCode() == com.pomodoro408.api.ErrorCode.CLOCK_SKEW_TOO_LARGE) {
-                throw ex;
-            }
-            throw ApiException.syncItemError("task", rawId, ex.getMessage());
+            throw rethrowSyncValidation("task", rawId, ex);
         }
     }
 
-    private ValidatedSession validateSessionItem(
+    private StudySessionDto validateSessionItem(
             SyncSessionItem item, Instant maxAllowedUpdatedAt, String serverTime) {
         if (item == null) {
             throw ApiException.syncItemError("session", "", "Session item must not be null");
@@ -342,7 +345,8 @@ public class SyncService {
             String deletedAt = item.deletedAt() == null
                     ? null
                     : UtcTime.format(DomainValidator.parseUtc(item.deletedAt(), "deletedAt"));
-            String reviewHtml = DomainValidator.optionalUnlimitedText(item.reviewHtml());
+            String reviewHtml = DomainValidator.optionalBoundedUtf8(
+                    item.reviewHtml(), "reviewHtml", DomainValidator.MAX_REVIEW_HTML_BYTES);
             ReviewStatus reviewStatus = item.reviewStatus();
             int reviewCount = item.reviewCount() == null ? 0 : item.reviewCount();
             if (reviewCount < 0) {
@@ -352,16 +356,8 @@ public class SyncService {
                     ? null
                     : UtcTime.format(DomainValidator.parseUtc(item.lastReviewedAt(), "lastReviewedAt"));
 
-            if (updatedAt.isAfter(maxAllowedUpdatedAt)) {
-                throw ApiException.clockSkew(
-                        "Client updatedAt exceeds server time + 5 minutes",
-                        Map.of(
-                                "entityType", "session",
-                                "id", id,
-                                "updatedAt", UtcTime.format(updatedAt),
-                                "serverTime", serverTime));
-            }
-            return new ValidatedSession(
+            checkClockSkew("session", id, updatedAt, maxAllowedUpdatedAt, serverTime);
+            return new StudySessionDto(
                     id,
                     item.subject(),
                     topicTag,
@@ -377,100 +373,35 @@ public class SyncService {
                     item.source(),
                     UtcTime.format(createdAt),
                     UtcTime.format(updatedAt),
+                    0L,
                     deletedAt,
                     reviewHtml,
                     reviewStatus,
                     reviewCount,
                     lastReviewedAt);
         } catch (ApiException ex) {
-            if (ex.getCode() == com.pomodoro408.api.ErrorCode.CLOCK_SKEW_TOO_LARGE) {
-                throw ex;
-            }
-            throw ApiException.syncItemError("session", rawId, ex.getMessage());
+            throw rethrowSyncValidation("session", rawId, ex);
         }
     }
 
-    private boolean matchesTaskContent(ValidatedTask a, StudyTaskRow b) {
-        return Objects.equals(a.title(), b.title())
-                && a.subject() == b.subject()
-                && Objects.equals(a.topicTag(), b.topicTag())
-                && a.status() == b.status()
-                && a.estimatedPomodoros() == b.estimatedPomodoros()
-                && a.manualPomodoroAdjustment() == b.manualPomodoroAdjustment()
-                && Objects.equals(a.dueDate(), b.dueDate())
-                && Objects.equals(a.note(), b.note())
-                && Objects.equals(a.deletedAt(), b.deletedAt());
-    }
-
-    private boolean matchesSessionContent(ValidatedSession a, StudySessionDto b) {
-        return a.subject() == b.subject()
-                && Objects.equals(a.topicTag(), b.topicTag())
-                && Objects.equals(a.taskId(), b.taskId())
-                && a.mode() == b.mode()
-                && a.status() == b.status()
-                && a.plannedMinutes() == b.plannedMinutes()
-                && a.actualSeconds() == b.actualSeconds()
-                && Objects.equals(a.startedAt(), b.startedAt())
-                && Objects.equals(a.endedAt(), b.endedAt())
-                && Objects.equals(a.interruptReason(), b.interruptReason())
-                && Objects.equals(a.note(), b.note())
-                && a.source() == b.source()
-                && Objects.equals(a.deletedAt(), b.deletedAt())
-                && Objects.equals(a.reviewHtml(), b.reviewHtml())
-                && a.reviewStatus() == b.reviewStatus()
-                && a.reviewCount() == b.reviewCount()
-                && Objects.equals(a.lastReviewedAt(), b.lastReviewedAt());
-    }
-
-    private record ValidatedTask(
-            String id,
-            String title,
-            Subject subject,
-            String topicTag,
-            TaskStatus status,
-            int estimatedPomodoros,
-            int manualPomodoroAdjustment,
-            String dueDate,
-            String note,
-            String createdAt,
-            String updatedAt,
-            String deletedAt) {
-
-        StudyTaskRow toRow(long seq) {
-            return new StudyTaskRow(
-                    id, title, subject, topicTag, status, estimatedPomodoros,
-                    manualPomodoroAdjustment, dueDate, note, createdAt, updatedAt, seq, deletedAt);
+    private static void checkClockSkew(
+            String entityType, String id, Instant updatedAt, Instant maxAllowedUpdatedAt, String serverTime) {
+        if (updatedAt.isAfter(maxAllowedUpdatedAt)) {
+            throw ApiException.clockSkew(
+                    "Client updatedAt exceeds server time + 5 minutes",
+                    Map.of(
+                            "entityType", entityType,
+                            "id", id,
+                            "updatedAt", UtcTime.format(updatedAt),
+                            "serverTime", serverTime));
         }
     }
 
-    private record ValidatedSession(
-            String id,
-            Subject subject,
-            String topicTag,
-            String taskId,
-            SessionMode mode,
-            SessionStatus status,
-            int plannedMinutes,
-            int actualSeconds,
-            String startedAt,
-            String endedAt,
-            String interruptReason,
-            String note,
-            SessionSource source,
-            String createdAt,
-            String updatedAt,
-            String deletedAt,
-            String reviewHtml,
-            ReviewStatus reviewStatus,
-            int reviewCount,
-            String lastReviewedAt) {
-
-        StudySessionDto toDto(long seq) {
-            return new StudySessionDto(
-                    id, subject, topicTag, taskId, mode, status, plannedMinutes,
-                    actualSeconds, startedAt, endedAt, interruptReason, note, source,
-                    createdAt, updatedAt, seq, deletedAt, reviewHtml, reviewStatus, reviewCount, lastReviewedAt);
+    private static ApiException rethrowSyncValidation(String entityType, String rawId, ApiException ex) {
+        if (ex.getCode() == ErrorCode.CLOCK_SKEW_TOO_LARGE) {
+            return ex;
         }
+        return ApiException.syncItemError(entityType, rawId, ex.getMessage());
     }
 
     public record SyncRequest(Long lastSyncSeq, List<SyncTaskItem> tasks, List<SyncSessionItem> sessions) {}

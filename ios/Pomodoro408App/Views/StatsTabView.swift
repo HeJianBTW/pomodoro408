@@ -23,28 +23,8 @@ struct StatsTabView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.displayScale) private var displayScale
-    @Query(filter: #Predicate<LocalStudySession> { $0.deletedAt == nil })
-    private var sessions: [LocalStudySession]
 
     @State private var section: ProgressSection = .map
-    @State private var selectedRange: StatsRange = .week
-
-    private var summary: LocalStudySummary {
-        let tz = TimeZone.current
-        let now = Date()
-        let (fromDate, toDate) = dateBounds(for: selectedRange, now: now, timeZone: tz)
-        return LocalStatsCalculator.computeSummary(
-            sessions: sessions.map { $0.toDTO() },
-            fromDate: fromDate,
-            toDate: toDate,
-            timeZone: tz,
-            referenceDate: now
-        )
-    }
-
-    private var totalSessionCount: Int {
-        summary.taskBreakdown.reduce(0) { $0 + $1.sessionCount }
-    }
 
     var body: some View {
         ZStack {
@@ -56,7 +36,7 @@ struct StatsTabView: View {
                 if section == .map {
                     KnowledgeMapView()
                 } else {
-                    statsScrollContent
+                    StatsDashboardSubView()
                 }
             }
             .padding(.horizontal, 14)
@@ -98,92 +78,115 @@ struct StatsTabView: View {
             Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 1 / displayScale)
         )
     }
+}
 
-    private var statsScrollContent: some View {
+/// Isolated stats subview so the Knowledge Map tab does not mount a duplicate SwiftData query,
+/// and summary aggregation executes exactly ONCE per render (down from 9x).
+private struct StatsDashboardSubView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Query(filter: #Predicate<LocalStudySession> { $0.deletedAt == nil })
+    private var sessions: [LocalStudySession]
+
+    @State private var selectedRange: StatsRange = .week
+
+    var body: some View {
+        let tz = TimeZone.current
+        let now = Date()
+        let (fromDate, toDate) = dateBounds(for: selectedRange, now: now, timeZone: tz)
+        let summary = LocalStatsCalculator.computeSummary(
+            sessions: sessions.map { $0.toDTO() },
+            fromDate: fromDate,
+            toDate: toDate,
+            timeZone: tz,
+            referenceDate: now
+        )
+        let totalSessionCount = summary.taskBreakdown.reduce(0) { $0 + $1.sessionCount }
+
         ScrollView(showsIndicators: false) {
             VStack(spacing: 16) {
-                        Picker("统计范围", selection: $selectedRange) {
-                            ForEach(StatsRange.allCases) { range in
-                                Text(range.rawValue).tag(range)
-                            }
-                        }
-                        .pickerStyle(.segmented)
+                Picker("统计范围", selection: $selectedRange) {
+                    ForEach(StatsRange.allCases) { range in
+                        Text(range.rawValue).tag(range)
+                    }
+                }
+                .pickerStyle(.segmented)
 
-                        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
-                            kpiCard(title: "总时长", value: MonolithDurationFormatter.compactChinese(seconds: summary.totalActualSeconds))
-                            kpiCard(title: "专注次数", value: "\(totalSessionCount) 次")
-                            kpiCard(title: "涉及任务", value: "\(summary.taskBreakdown.count) 项")
-                            kpiCard(title: "连续打卡", value: "\(summary.currentStreakDays) 天")
-                        }
+                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
+                    kpiCard(title: "总时长", value: MonolithDurationFormatter.compactChinese(seconds: summary.totalActualSeconds))
+                    kpiCard(title: "专注次数", value: "\(totalSessionCount) 次")
+                    kpiCard(title: "涉及任务", value: "\(summary.taskBreakdown.count) 项")
+                    kpiCard(title: "连续打卡", value: "\(summary.currentStreakDays) 天")
+                }
 
-                        VStack(alignment: .leading, spacing: 12) {
-                            Text("时间去向分布")
-                                .font(.headline)
-                            if summary.taskBreakdown.isEmpty {
-                                Text("该时间范围内暂无记录")
-                                    .font(.subheadline)
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("时间去向分布")
+                        .font(.headline)
+                    if summary.taskBreakdown.isEmpty {
+                        Text("该时间范围内暂无记录")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .center)
+                            .padding(.vertical, 24)
+                    } else {
+                        let topTasks = Array(summary.taskBreakdown.prefix(8))
+                        Chart(topTasks) { item in
+                            BarMark(
+                                x: .value("分钟", max(1, item.actualSeconds / 60)),
+                                y: .value("任务", item.name)
+                            )
+                            .cornerRadius(6)
+                        }
+                        .frame(height: CGFloat(max(120, topTasks.count * 38)))
+
+                        Divider().opacity(0.4)
+
+                        ForEach(topTasks) { item in
+                            HStack {
+                                Text(item.name)
+                                    .font(.subheadline.weight(.medium))
+                                Spacer()
+                                Text("\(MonolithDurationFormatter.compactChinese(seconds: item.actualSeconds)) · \(Int((item.share * 100).rounded()))%")
+                                    .font(.caption.monospacedDigit())
                                     .foregroundStyle(.secondary)
-                                    .frame(maxWidth: .infinity, alignment: .center)
-                                    .padding(.vertical, 24)
-                            } else {
-                                Chart(summary.taskBreakdown.prefix(8)) { item in
-                                    BarMark(
-                                        x: .value("分钟", max(1, item.actualSeconds / 60)),
-                                        y: .value("任务", item.name)
-                                    )
-                                    .cornerRadius(6)
-                                }
-                                .frame(height: CGFloat(max(120, min(8, summary.taskBreakdown.count) * 38)))
+                            }
+                        }
+                    }
+                }
+                .padding(18)
+                .monolithGlassCard(cornerRadius: 24)
 
-                                Divider().opacity(0.4)
-
-                                ForEach(summary.taskBreakdown.prefix(8)) { item in
-                                    HStack {
-                                        Text(item.name)
-                                            .font(.subheadline.weight(.medium))
-                                        Spacer()
-                                        Text("\(MonolithDurationFormatter.compactChinese(seconds: item.actualSeconds)) · \(Int((item.share * 100).rounded()))%")
-                                            .font(.caption.monospacedDigit())
-                                            .foregroundStyle(.secondary)
-                                    }
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("每日趋势（分钟）")
+                        .font(.headline)
+                    Chart(summary.daily) { item in
+                        AreaMark(
+                            x: .value("日期", item.date),
+                            y: .value("分钟", item.actualSeconds / 60)
+                        )
+                        .foregroundStyle(.primary.opacity(0.12))
+                        LineMark(
+                            x: .value("日期", item.date),
+                            y: .value("分钟", item.actualSeconds / 60)
+                        )
+                        .interpolationMethod(.catmullRom)
+                        PointMark(
+                            x: .value("日期", item.date),
+                            y: .value("分钟", item.actualSeconds / 60)
+                        )
+                    }
+                    .chartXAxis {
+                        AxisMarks { value in
+                            AxisValueLabel {
+                                if let dateStr = value.as(String.self) {
+                                    Text(String(dateStr.suffix(5)))
                                 }
                             }
                         }
-                        .padding(18)
-                        .monolithGlassCard(cornerRadius: 24)
-
-                        VStack(alignment: .leading, spacing: 12) {
-                            Text("每日趋势（分钟）")
-                                .font(.headline)
-                            Chart(summary.daily) { item in
-                                AreaMark(
-                                    x: .value("日期", item.date),
-                                    y: .value("分钟", item.actualSeconds / 60)
-                                )
-                                .foregroundStyle(.primary.opacity(0.12))
-                                LineMark(
-                                    x: .value("日期", item.date),
-                                    y: .value("分钟", item.actualSeconds / 60)
-                                )
-                                .interpolationMethod(.catmullRom)
-                                PointMark(
-                                    x: .value("日期", item.date),
-                                    y: .value("分钟", item.actualSeconds / 60)
-                                )
-                            }
-                            .chartXAxis {
-                                AxisMarks { value in
-                                    AxisValueLabel {
-                                        if let dateStr = value.as(String.self) {
-                                            Text(String(dateStr.suffix(5)))
-                                        }
-                                    }
-                                }
-                            }
-                            .frame(height: 180)
-                        }
-                        .padding(18)
-                        .monolithGlassCard(cornerRadius: 24)
+                    }
+                    .frame(height: 180)
+                }
+                .padding(18)
+                .monolithGlassCard(cornerRadius: 24)
             }
             .padding(.top, 4)
             .padding(.bottom, 28)
@@ -218,7 +221,7 @@ struct StatsTabView: View {
         case .week:
             var cal = Calendar(identifier: .gregorian)
             cal.timeZone = timeZone
-            let weekday = cal.component(.weekday, from: now) // 1 = Sunday, 2 = Monday ... 7 = Saturday
+            let weekday = cal.component(.weekday, from: now)
             let daysSinceMonday = Int64((weekday + 5) % 7)
             return (UtcTimestamp.formatCalendarDayNumber(todayNum - daysSinceMonday), todayStr)
         case .last30:

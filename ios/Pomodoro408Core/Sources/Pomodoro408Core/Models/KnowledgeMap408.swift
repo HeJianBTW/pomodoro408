@@ -176,27 +176,40 @@ public enum KnowledgeMap408 {
         sessions: [StudySessionDTO]
     ) -> [String: KnowledgeNodeProgress] {
         let catalog = catalog(for: subject)
-        let subjectSessions = sessions.filter { $0.deletedAt == nil && $0.subject == subject }
-        var result: [String: KnowledgeNodeProgress] = [:]
+        // Pre-normalize each matching session's bounded haystack ONCE instead of N_nodes * N_sessions times.
+        let indexed: [(id: String, haystack: String, isReviewed: Bool, reviewCount: Int)] = sessions.compactMap { s in
+            guard s.deletedAt == nil, s.subject == subject else { return nil }
+            let noteHead = s.note.map { String($0.prefix(300)) } ?? ""
+            let htmlHead = s.reviewHtml.map { String($0.prefix(400)) } ?? ""
+            let haystack = "\(s.topicTag ?? "")\n\(noteHead)\n\(htmlHead)".lowercased()
+            return (
+                id: s.id,
+                haystack: haystack,
+                isReviewed: s.reviewStatus == .REVIEWED,
+                reviewCount: max(1, s.reviewCount ?? 1)
+            )
+        }
 
-        for node in catalog.allNodes {
+        let nodes = catalog.allNodes
+        var result: [String: KnowledgeNodeProgress] = Dictionary(minimumCapacity: nodes.count)
+
+        for node in nodes {
             var matchedIds: [String] = []
             var totalReviews = 0
             var hasReviewed = false
             var hasLearned = false
+            let lowerTitle = node.title.lowercased()
+            let lowerKeywords = node.keywords.map { $0.lowercased() }
 
-            for s in subjectSessions {
-                // Fast O(1)-bounded match: scan topicTag + first 300 chars of note + <h1> title only (never scan full 20KB HTML!)
-                let noteHead = s.note.map { String($0.prefix(300)) } ?? ""
-                let htmlHead = s.reviewHtml.map { String($0.prefix(400)) } ?? ""
-                let haystack = "\(s.topicTag ?? "")\n\(noteHead)\n\(htmlHead)".lowercased()
-                let isMatch = node.keywords.contains { haystack.contains($0.lowercased()) }
+            for item in indexed {
+                let isMatch = item.haystack.contains(lowerTitle)
+                    || lowerKeywords.contains { item.haystack.contains($0) }
                 if isMatch {
-                    matchedIds.append(s.id)
+                    matchedIds.append(item.id)
                     hasLearned = true
-                    if s.reviewStatus == .REVIEWED {
+                    if item.isReviewed {
                         hasReviewed = true
-                        totalReviews += max(1, s.reviewCount ?? 1)
+                        totalReviews += item.reviewCount
                     }
                 }
             }

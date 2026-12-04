@@ -199,3 +199,16 @@ pomodoro408/
 - `deploy/Dockerfile`：多阶段构建（`maven:3.9-eclipse-temurin-17` 构建 → `eclipse-temurin:17-jre-alpine` 运行，使用非 root 用户并确保 `/data` 目录可写）。
 - `deploy/docker-compose.yml`：挂载 `./data:/data`，注入 `APP_API_TOKEN` 与 `SPRING_DATASOURCE_URL=jdbc:sqlite:/data/pomodoro408.db`，宿主机默认绑定 `127.0.0.1:8080`。
 - 反向代理（Nginx / Caddy）：配置 HTTPS 证书；对 `/mcp` 路径关闭响应缓冲（`proxy_buffering off`）并放宽读超时，确保 Streamable HTTP 正常流式响应。
+
+## 8. 复习卡片与性能索引扩展（V3–V4 契约）
+- **V3 Schema（`V3__session_review.sql`）**：为 `study_sessions` 增加 `review_html TEXT`、`review_status TEXT`（`PENDING` / `REVIEWED`）、`review_count INTEGER NOT NULL DEFAULT 0`、`last_reviewed_at TEXT`。
+- **V4 性能索引（`V4__perf_indexes.sql`）**：针对 `WHERE deleted_at IS NULL` 新增部分索引与覆盖索引（`(started_at DESC, id)`、`(subject, started_at DESC, id)`、`(task_id, status)`、`(started_at, subject, status, actual_seconds)`），并移除冗余索引 `idx_sessions_subject`。
+- **安全与大小上限**：`reviewHtml` 在 MCP `save_session_review_html` 与 Sync 上传入口统一限制 UTF-8 字节数 `<= 512KB`；iOS `WKWebView` 注入严格 CSP（`default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'`）并拦截非 `about:blank` 导航。
+- **Sync 合并语义**：
+  - `review_html` 由服务端独占维护；iOS 上传省略 `reviewHtml`（发 `null`），服务端合并时若库中已有 `review_html` 则始终保留服务端版本，避免旧客户端覆盖新版卡片。
+  - `save_session_review_html` 与 `mark_session_reviewed` 仅推进 `sync_seq` 不改写 `updated_at`，确保客户端离线修改笔记/标签时不被服务端挂卡的 LWW 静默覆盖。
+  - 客户端从 `REVIEWED` 撤回为 `PENDING` 时保留客户端递减后的 `review_count` 与恢复后的 `last_reviewed_at`；同毫秒重试基于合并结果判等以保证幂等。
+- **MCP 复习工具（共 11 个工具）**：
+  - 新增 `save_session_review_html` 与 `mark_session_reviewed`。
+  - MCP 会话类返回统一使用精简视图（`hasReview`、`reviewHtmlBytes`、`reviewStatus`、`reviewCount`、`lastReviewedAt`），省略原始 `reviewHtml` 正文以防上下文膨胀。
+- **传输与存储优化**：后端启用 HTTP gzip 压缩（`>= 2KB`）、SQLite `IMMEDIATE` 事务 + `synchronous=NORMAL`、单语句 `UPDATE ... RETURNING current_seq`，统计接口走 4 列覆盖投影。

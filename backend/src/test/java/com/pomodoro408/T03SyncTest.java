@@ -47,6 +47,9 @@ class T03SyncTest {
     @Autowired
     private ObjectMapper objectMapper;
 
+    @Autowired
+    private com.pomodoro408.service.StudySessionService studySessionService;
+
     private final HttpClient httpClient = HttpClient.newHttpClient();
 
     private HttpResponse<String> postSync(String jsonBody) throws Exception {
@@ -241,6 +244,133 @@ class T03SyncTest {
                 """.formatted(seqAfterB, s1, taskId, ts, endTs, ts, delTs, delTs));
         assertThat(softDeleteS1.statusCode()).isEqualTo(200);
         assertThat(findTaskCompletedPomodoros(taskId)).isEqualTo(1L);
+    }
+
+    @Test
+    void reviewMergePreservesOfflineNoteServerHtmlV2UndoCountAndIdempotentRetry() throws Exception {
+        Instant base = Instant.now().truncatedTo(ChronoUnit.MILLIS).minusSeconds(60);
+        String t1 = UtcTime.format(base);
+        String tEnd = UtcTime.format(base.plusSeconds(1500));
+        String t2 = UtcTime.format(base.plusSeconds(10));
+        String t3 = UtcTime.format(base.plusSeconds(20));
+        String t4 = UtcTime.format(base.plusSeconds(30));
+        String sid = UUID.randomUUID().toString();
+
+        // 1. Client creates session at T1
+        var createResp = postSync("""
+                {
+                  "lastSyncSeq": 0,
+                  "tasks": [],
+                  "sessions": [
+                    {"id":"%s","subject":"OS","mode":"POMODORO","status":"COMPLETED",
+                     "plannedMinutes":25,"actualSeconds":1500,"startedAt":"%s","endedAt":"%s",
+                     "note":"v1 note","source":"IOS","createdAt":"%s","updatedAt":"%s"}
+                  ]
+                }
+                """.formatted(sid, t1, tEnd, t1, t1));
+        assertThat(createResp.statusCode()).isEqualTo(200);
+        long seqAfterCreate = objectMapper.readTree(createResp.body()).get("latestSyncSeq").asLong();
+
+        // 2. Server attaches review HTML v2 (must NOT bump updatedAt)
+        studySessionService.saveReviewHtml(sid, "<html><body><h1>v2 card</h1></body></html>", null);
+
+        // 3. Offline client edited note at T2 (without knowing reviewHtml) -> note MUST win AND server HTML v2 preserved
+        var noteEditResp = postSync("""
+                {
+                  "lastSyncSeq": %d,
+                  "tasks": [],
+                  "sessions": [
+                    {"id":"%s","subject":"OS","mode":"POMODORO","status":"COMPLETED",
+                     "plannedMinutes":25,"actualSeconds":1500,"startedAt":"%s","endedAt":"%s",
+                     "note":"offline edited note","source":"IOS","createdAt":"%s","updatedAt":"%s",
+                     "reviewHtml":null,"reviewStatus":null,"reviewCount":0,"lastReviewedAt":null}
+                  ]
+                }
+                """.formatted(seqAfterCreate, sid, t1, tEnd, t1, t2));
+        assertThat(noteEditResp.statusCode()).isEqualTo(200);
+        JsonNode noteEditBody = objectMapper.readTree(noteEditResp.body());
+        assertThat(noteEditBody.get("acceptedSessionIds").get(0).asText()).isEqualTo(sid);
+        JsonNode mergedRow1 = noteEditBody.get("sessions").get(0);
+        assertThat(mergedRow1.get("note").asText()).isEqualTo("offline edited note");
+        assertThat(mergedRow1.get("reviewHtml").asText()).contains("v2 card");
+        assertThat(mergedRow1.get("reviewStatus").asText()).isEqualTo("PENDING");
+        long seqAfterNote = noteEditBody.get("latestSyncSeq").asLong();
+
+        // 3b. Retrying identical payload (simulating lost response) MUST still be accepted idempotently
+        var retryNoteResp = postSync("""
+                {
+                  "lastSyncSeq": %d,
+                  "tasks": [],
+                  "sessions": [
+                    {"id":"%s","subject":"OS","mode":"POMODORO","status":"COMPLETED",
+                     "plannedMinutes":25,"actualSeconds":1500,"startedAt":"%s","endedAt":"%s",
+                     "note":"offline edited note","source":"IOS","createdAt":"%s","updatedAt":"%s",
+                     "reviewHtml":null,"reviewStatus":null,"reviewCount":0,"lastReviewedAt":null}
+                  ]
+                }
+                """.formatted(seqAfterNote, sid, t1, tEnd, t1, t2));
+        assertThat(retryNoteResp.statusCode()).isEqualTo(200);
+        JsonNode retryNoteBody = objectMapper.readTree(retryNoteResp.body());
+        assertThat(retryNoteBody.get("acceptedSessionIds").get(0).asText()).isEqualTo(sid);
+        assertThat(retryNoteBody.get("latestSyncSeq").asLong()).isEqualTo(seqAfterNote);
+
+        // 4. Stale client marks REVIEWED while uploading stale v1 HTML -> server v2 HTML preserved, status REVIEWED count 1
+        var markResp = postSync("""
+                {
+                  "lastSyncSeq": %d,
+                  "tasks": [],
+                  "sessions": [
+                    {"id":"%s","subject":"OS","mode":"POMODORO","status":"COMPLETED",
+                     "plannedMinutes":25,"actualSeconds":1500,"startedAt":"%s","endedAt":"%s",
+                     "note":"offline edited note","source":"IOS","createdAt":"%s","updatedAt":"%s",
+                     "reviewHtml":"<html><body><h1>stale v1</h1></body></html>",
+                     "reviewStatus":"REVIEWED","reviewCount":1,"lastReviewedAt":"%s"}
+                  ]
+                }
+                """.formatted(seqAfterNote, sid, t1, tEnd, t1, t3, t3));
+        assertThat(markResp.statusCode()).isEqualTo(200);
+        JsonNode markedRow = objectMapper.readTree(markResp.body()).get("sessions").get(0);
+        assertThat(markedRow.get("reviewHtml").asText()).contains("v2 card");
+        assertThat(markedRow.get("reviewStatus").asText()).isEqualTo("REVIEWED");
+        assertThat(markedRow.get("reviewCount").asInt()).isEqualTo(1);
+        long seqAfterMark = objectMapper.readTree(markResp.body()).get("latestSyncSeq").asLong();
+
+        // 5. Client undoes REVIEWED -> PENDING with count=0, lastReviewedAt=null -> MUST NOT bounce back to 1
+        var undoResp = postSync("""
+                {
+                  "lastSyncSeq": %d,
+                  "tasks": [],
+                  "sessions": [
+                    {"id":"%s","subject":"OS","mode":"POMODORO","status":"COMPLETED",
+                     "plannedMinutes":25,"actualSeconds":1500,"startedAt":"%s","endedAt":"%s",
+                     "note":"offline edited note","source":"IOS","createdAt":"%s","updatedAt":"%s",
+                     "reviewHtml":null,"reviewStatus":"PENDING","reviewCount":0,"lastReviewedAt":null}
+                  ]
+                }
+                """.formatted(seqAfterMark, sid, t1, tEnd, t1, t4));
+        assertThat(undoResp.statusCode()).isEqualTo(200);
+        JsonNode undoneRow = objectMapper.readTree(undoResp.body()).get("sessions").get(0);
+        assertThat(undoneRow.get("reviewStatus").asText()).isEqualTo("PENDING");
+        assertThat(undoneRow.get("reviewCount").asInt()).isEqualTo(0);
+        assertThat(undoneRow.get("lastReviewedAt").isNull()).isTrue();
+        assertThat(undoneRow.get("reviewHtml").asText()).contains("v2 card");
+
+        // 6. Oversized reviewHtml (>512KB) in sync returns SYNC_ITEM_ERROR
+        String hugeHtml = "<html>" + "x".repeat(512 * 1024) + "</html>";
+        var oversizedResp = postSync("""
+                {
+                  "lastSyncSeq": 0,
+                  "tasks": [],
+                  "sessions": [
+                    {"id":"%s","subject":"OS","mode":"POMODORO","status":"COMPLETED",
+                     "plannedMinutes":25,"actualSeconds":1500,"startedAt":"%s","endedAt":"%s",
+                     "source":"IOS","createdAt":"%s","updatedAt":"%s","reviewHtml":"%s"}
+                  ]
+                }
+                """.formatted(UUID.randomUUID(), t1, tEnd, t1, t1, hugeHtml));
+        assertThat(oversizedResp.statusCode()).isEqualTo(400);
+        assertThat(objectMapper.readTree(oversizedResp.body()).at("/error/code").asText())
+                .isEqualTo("SYNC_ITEM_ERROR");
     }
 
     @Test

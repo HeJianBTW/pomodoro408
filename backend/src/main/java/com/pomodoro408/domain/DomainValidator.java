@@ -1,6 +1,7 @@
 package com.pomodoro408.domain;
 
 import com.pomodoro408.api.ApiException;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
@@ -20,6 +21,7 @@ public final class DomainValidator {
     private static final Pattern STRICT_DATE_PATTERN = Pattern.compile("^\\d{4}-\\d{2}-\\d{2}$");
     private static final String MIN_UTC = "0000-01-01T00:00:00.000Z";
     public static final String DEFAULT_TIMEZONE = "Asia/Shanghai";
+    public static final int MAX_REVIEW_HTML_BYTES = 512 * 1024;
 
     private DomainValidator() {}
 
@@ -60,6 +62,16 @@ public final class DomainValidator {
     }
 
     public static String optionalUnlimitedText(String value) {
+        return value;
+    }
+
+    public static String optionalBoundedUtf8(String value, String fieldName, int maxBytes) {
+        if (value == null) {
+            return null;
+        }
+        if (value.getBytes(StandardCharsets.UTF_8).length > maxBytes) {
+            throw ApiException.validation(fieldName + " size must be <= " + maxBytes + " bytes");
+        }
         return value;
     }
 

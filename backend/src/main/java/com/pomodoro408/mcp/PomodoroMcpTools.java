@@ -1,10 +1,10 @@
 package com.pomodoro408.mcp;
 
 import com.pomodoro408.api.ApiException;
+import com.pomodoro408.domain.McpSessionView;
 import com.pomodoro408.domain.PatchField;
 import com.pomodoro408.domain.ReviewStatus;
 import com.pomodoro408.domain.SessionStatus;
-import com.pomodoro408.domain.StudySessionDto;
 import com.pomodoro408.domain.StudyTaskDto;
 import com.pomodoro408.domain.Subject;
 import com.pomodoro408.domain.TaskStatus;
@@ -12,7 +12,7 @@ import com.pomodoro408.service.StatsService;
 import com.pomodoro408.service.StatsService.StudySummary;
 import com.pomodoro408.service.StatsService.WeaknessReport;
 import com.pomodoro408.service.StudySessionService;
-import com.pomodoro408.service.StudySessionService.SessionPage;
+import com.pomodoro408.service.StudySessionService.McpSessionPage;
 import com.pomodoro408.service.StudyTaskService;
 import com.pomodoro408.service.StudyTaskService.CreateTaskCommand;
 import com.pomodoro408.service.StudyTaskService.PatchTaskCommand;
@@ -47,26 +47,27 @@ public class PomodoroMcpTools {
         return execute(() -> statsService.getSummary(fromDate, toDate, timezone));
     }
 
-    @Tool(name = "list_study_sessions", description = "List non-deleted 408 study sessions ordered by startedAt DESC, id ASC.")
-    public SessionPage listStudySessions(
+    @Tool(name = "list_study_sessions", description = "List non-deleted 408 study sessions ordered by startedAt DESC, id ASC. Omits raw reviewHtml blobs to keep context compact; check hasReview/reviewHtmlBytes.")
+    public McpSessionPage listStudySessions(
             @ToolParam(required = false, description = "Subject filter: DS, CO, OS, CN, GENERAL") String subject,
             @ToolParam(required = false, description = "Status filter: COMPLETED, INTERRUPTED, MANUAL") String status,
             @ToolParam(required = false, description = "Start date yyyy-MM-dd") String fromDate,
             @ToolParam(required = false, description = "End date yyyy-MM-dd") String toDate,
+            @ToolParam(required = false, description = "IANA timezone, defaults to Asia/Shanghai") String timezone,
             @ToolParam(required = false, description = "Page size 1..100, default 20") Integer limit,
             @ToolParam(required = false, description = "Page offset >= 0, default 0") Integer offset) {
-        return execute(() -> sessionService.listSessions(
+        return execute(() -> sessionService.listSessionSummaries(
                 parseEnum(Subject.class, subject, "subject"),
                 parseEnum(SessionStatus.class, status, "status"),
                 fromDate,
                 toDate,
-                null,
+                timezone,
                 limit == null ? 20 : limit,
                 offset == null ? 0 : offset));
     }
 
     @Tool(name = "log_study_session", description = "Manually log a 408 study session with optional clientRequestId idempotency.")
-    public StudySessionDto logStudySession(
+    public McpSessionView logStudySession(
             @ToolParam(required = true, description = "Subject: DS, CO, OS, CN, GENERAL") String subject,
             @ToolParam(required = true, description = "Actual study minutes >= 1") Integer actualMinutes,
             @ToolParam(required = false, description = "Start UTC timestamp yyyy-MM-dd'T'HH:mm:ss.SSS'Z'") String startedAt,
@@ -74,29 +75,29 @@ public class PomodoroMcpTools {
             @ToolParam(required = false, description = "Associated task UUID") String taskId,
             @ToolParam(required = false, description = "Optional study note") String note,
             @ToolParam(required = false, description = "Idempotency UUID used as session id") String clientRequestId) {
-        return execute(() -> sessionService.logMcpSession(
+        return execute(() -> McpSessionView.from(sessionService.logMcpSession(
                 parseRequiredEnum(Subject.class, subject, "subject"),
                 actualMinutes,
                 startedAt,
                 topicTag,
                 taskId,
                 note,
-                clientRequestId));
+                clientRequestId)));
     }
 
     @Tool(name = "update_study_session", description = "Update fields of an existing non-deleted study session.")
-    public StudySessionDto updateStudySession(
+    public McpSessionView updateStudySession(
             @ToolParam(required = true, description = "Session UUID") String id,
             @ToolParam(required = false, description = "Subject: DS, CO, OS, CN, GENERAL") String subject,
             @ToolParam(required = false, description = "Topic tag <= 64 chars") String topicTag,
             @ToolParam(required = false, description = "Actual study minutes >= 1") Integer actualMinutes,
             @ToolParam(required = false, description = "Optional study note") String note) {
-        return execute(() -> sessionService.updateMcpSession(
+        return execute(() -> McpSessionView.from(sessionService.updateMcpSession(
                 id,
                 subject == null ? null : parseRequiredEnum(Subject.class, subject, "subject"),
                 topicTag,
                 actualMinutes,
-                note));
+                note)));
     }
 
     @Tool(name = "delete_study_session", description = "Soft-delete a study session by UUID.")
@@ -108,26 +109,26 @@ public class PomodoroMcpTools {
         });
     }
 
-    @Tool(name = "save_session_review_html", description = "Attach or update a self-contained HTML visual review card for an existing study session. Defaults reviewStatus to PENDING so it appears in the iOS Review deck.")
-    public StudySessionDto saveSessionReviewHtml(
+    @Tool(name = "save_session_review_html", description = "Attach or update a self-contained HTML visual review card (<= 512KB) for an existing study session. Defaults reviewStatus to PENDING so it appears in the iOS Review deck.")
+    public McpSessionView saveSessionReviewHtml(
             @ToolParam(required = true, description = "Session UUID") String id,
-            @ToolParam(required = true, description = "Complete self-contained HTML document for the review card") String reviewHtml,
+            @ToolParam(required = true, description = "Complete self-contained HTML document (<= 512KB) for the review card") String reviewHtml,
             @ToolParam(required = false, description = "Optional review status: PENDING (default) or REVIEWED") String reviewStatus) {
-        return execute(() -> sessionService.saveReviewHtml(
+        return execute(() -> McpSessionView.from(sessionService.saveReviewHtml(
                 id,
                 reviewHtml,
-                parseEnum(ReviewStatus.class, reviewStatus, "reviewStatus")));
+                parseEnum(ReviewStatus.class, reviewStatus, "reviewStatus"))));
     }
 
     @Tool(name = "mark_session_reviewed", description = "Mark a study session as REVIEWED (increments reviewCount) or reset to PENDING.")
-    public StudySessionDto markSessionReviewed(
+    public McpSessionView markSessionReviewed(
             @ToolParam(required = true, description = "Session UUID") String id,
             @ToolParam(required = false, description = "Target review status: REVIEWED (default) or PENDING") String reviewStatus) {
-        return execute(() -> sessionService.markReviewed(
+        return execute(() -> McpSessionView.from(sessionService.markReviewed(
                 id,
                 reviewStatus == null || reviewStatus.isBlank()
                         ? ReviewStatus.REVIEWED
-                        : parseRequiredEnum(ReviewStatus.class, reviewStatus, "reviewStatus")));
+                        : parseRequiredEnum(ReviewStatus.class, reviewStatus, "reviewStatus"))));
     }
 
     @Tool(name = "list_study_tasks", description = "List non-deleted 408 study tasks with live completedPomodoros.")
@@ -177,14 +178,14 @@ public class PomodoroMcpTools {
                 return Map.of("deleted", true, "id", id);
             }
             PatchTaskCommand cmd = new PatchTaskCommand(
-                    title == null ? PatchField.absent() : PatchField.of(title),
+                    PatchField.ofNullable(title),
                     subject == null ? PatchField.absent() : PatchField.of(parseRequiredEnum(Subject.class, subject, "subject")),
-                    topicTag == null ? PatchField.absent() : PatchField.of(topicTag),
+                    PatchField.ofNullable(topicTag),
                     status == null ? PatchField.absent() : PatchField.of(parseRequiredEnum(TaskStatus.class, status, "status")),
-                    estimatedPomodoros == null ? PatchField.absent() : PatchField.of(estimatedPomodoros),
-                    manualPomodoroAdjustment == null ? PatchField.absent() : PatchField.of(manualPomodoroAdjustment),
-                    dueDate == null ? PatchField.absent() : PatchField.of(dueDate),
-                    note == null ? PatchField.absent() : PatchField.of(note));
+                    PatchField.ofNullable(estimatedPomodoros),
+                    PatchField.ofNullable(manualPomodoroAdjustment),
+                    PatchField.ofNullable(dueDate),
+                    PatchField.ofNullable(note));
             return taskService.patchTask(id, cmd);
         });
     }

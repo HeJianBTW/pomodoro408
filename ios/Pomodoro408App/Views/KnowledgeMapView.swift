@@ -10,6 +10,7 @@ enum KnowledgeMapDisplayMode: String, CaseIterable {
 struct KnowledgeMapView: View {
     @Environment(AppCoordinator.self) private var coordinator
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.displayScale) private var displayScale
 
     @Query(
@@ -31,6 +32,7 @@ struct KnowledgeMapView: View {
     @State private var zoomScale: CGFloat = 0.88
     @State private var pinchDelta: CGFloat = 1.0
     @State private var cachedProgressBySubject: [Subject408: [String: KnowledgeNodeProgress]] = [:]
+    @State private var cachedSessionsById: [String: LocalStudySession] = [:]
 
     private var currentCatalog: KnowledgeSubjectCatalog {
         KnowledgeMap408.catalog(for: selectedSubject)
@@ -40,13 +42,48 @@ struct KnowledgeMapView: View {
         cachedProgressBySubject[selectedSubject] ?? [:]
     }
 
+    /// Detects any review/note/tag/HTML mutation even when `allSessions.count` is unchanged.
+    private var sessionsFingerprint: Int {
+        var hasher = Hasher()
+        hasher.combine(allSessions.count)
+        for s in allSessions {
+            hasher.combine(s.id)
+            hasher.combine(s.updatedAt)
+            hasher.combine(s.reviewStatusRaw)
+            hasher.combine(s.reviewCount)
+            hasher.combine(s.hasReviewCard)
+        }
+        return hasher.finalize()
+    }
+
     private func rebuildProgressCache() {
-        let dtos = allSessions.map { $0.toDTO() }
+        var byId: [String: LocalStudySession] = Dictionary(minimumCapacity: allSessions.count)
+        var dtos: [StudySessionDTO] = []
+        dtos.reserveCapacity(allSessions.count)
+        for session in allSessions {
+            byId[session.id] = session
+            dtos.append(session.toDTO())
+        }
         var map: [Subject408: [String: KnowledgeNodeProgress]] = [:]
         for cat in KnowledgeMap408.catalogs {
             map[cat.subject] = KnowledgeMap408.resolveProgress(for: cat.subject, sessions: dtos)
         }
+        cachedSessionsById = byId
         cachedProgressBySubject = map
+    }
+
+    /// Unified O(1)-lookup review card resolver shared by both Tree and Star-Map views.
+    private func bestReviewCard(for prog: KnowledgeNodeProgress) -> LocalStudySession? {
+        for sid in prog.linkedSessionIds {
+            if let session = cachedSessionsById[sid], session.hasReviewCard {
+                return session
+            }
+        }
+        return nil
+    }
+
+    private func mapAnimation(_ spring: Animation) -> Animation {
+        reduceMotion ? .easeInOut(duration: 0.15) : spring
     }
 
     var body: some View {
@@ -60,9 +97,9 @@ struct KnowledgeMapView: View {
             }
         }
         .onAppear { rebuildProgressCache() }
-        .onChange(of: allSessions.count) { _, _ in rebuildProgressCache() }
+        .onChange(of: sessionsFingerprint) { _, _ in rebuildProgressCache() }
         .sheet(item: $inspectingSession) { session in
-            NodeReviewSheet(session: session)
+            ReviewReaderSheet(session: session)
         }
     }
 
@@ -80,7 +117,7 @@ struct KnowledgeMapView: View {
                         let accent = MonolithPalette.accent(for: colorScheme)
 
                         Button {
-                            withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                            withAnimation(mapAnimation(.spring(response: 0.28, dampingFraction: 0.85))) {
                                 selectedSubject = cat.subject
                                 selectedNode = nil
                                 resetCamera()
@@ -105,7 +142,6 @@ struct KnowledgeMapView: View {
                 }
             }
 
-            // Tree vs Star-Map 1-tap switcher
             HStack(spacing: 2) {
                 modeIconButton(.tree, systemImage: "point.3.connected.trianglepath.dotted", label: "树图")
                 modeIconButton(.starMap, systemImage: "square.grid.2x2", label: "星图")
@@ -120,7 +156,7 @@ struct KnowledgeMapView: View {
         let isSelected = displayMode == mode
         let accent = MonolithPalette.accent(for: colorScheme)
         return Button {
-            withAnimation(.spring(response: 0.26, dampingFraction: 0.85)) {
+            withAnimation(mapAnimation(.spring(response: 0.26, dampingFraction: 0.85))) {
                 displayMode = mode
                 selectedNode = nil
             }
@@ -150,7 +186,7 @@ struct KnowledgeMapView: View {
             let isExpanded: Bool
         }
         struct LeafPoint {
-            let chapterId: String
+            let parentPoint: CGPoint
             let node: KnowledgeNode
             let point: CGPoint
             let progress: KnowledgeNodeProgress
@@ -182,19 +218,20 @@ struct KnowledgeMapView: View {
 
             if isExpanded {
                 let startY = curY
-                for node in chapter.nodes {
-                    let prog = currentProgress[node.id] ?? KnowledgeNodeProgress(state: .unlearned, reviewCount: 0, linkedSessionIds: [])
-                    leafPoints.append(.init(chapterId: chapter.id, node: node, point: CGPoint(x: colX[2], y: curY), progress: prog))
-                    curY += rowHeight
-                }
-                let endY = curY - rowHeight
+                let endY = startY + CGFloat(max(0, chapter.nodes.count - 1)) * rowHeight
+                let chPoint = CGPoint(x: colX[1], y: (startY + endY) / 2)
                 chPoints.append(.init(
                     chapter: chapter,
-                    point: CGPoint(x: colX[1], y: (startY + endY) / 2),
+                    point: chPoint,
                     doneCount: done,
                     state: chState,
                     isExpanded: true
                 ))
+                for node in chapter.nodes {
+                    let prog = currentProgress[node.id] ?? KnowledgeNodeProgress(state: .unlearned, reviewCount: 0, linkedSessionIds: [])
+                    leafPoints.append(.init(parentPoint: chPoint, node: node, point: CGPoint(x: colX[2], y: curY), progress: prog))
+                    curY += rowHeight
+                }
                 curY += 14
             } else {
                 chPoints.append(.init(
@@ -225,23 +262,20 @@ struct KnowledgeMapView: View {
         return ZStack(alignment: .bottomTrailing) {
             GeometryReader { _ in
                 ZStack(alignment: .topLeading) {
-                    // Cubic Bezier connectors
                     Canvas { ctx, _ in
                         for ch in layout.chapters {
                             drawBezier(
                                 in: &ctx,
                                 from: CGPoint(x: layout.rootPoint.x + 92, y: layout.rootPoint.y),
-                                to: CGPoint(x: ch.point.x, y: ch.point.y),
+                                to: ch.point,
                                 state: ch.state
                             )
                         }
-                        let chById = Dictionary(uniqueKeysWithValues: layout.chapters.map { ($0.chapter.id, $0) })
                         for leaf in layout.leaves {
-                            guard let parent = chById[leaf.chapterId] else { continue }
                             drawBezier(
                                 in: &ctx,
-                                from: CGPoint(x: parent.point.x + 124, y: parent.point.y),
-                                to: CGPoint(x: leaf.point.x, y: leaf.point.y),
+                                from: CGPoint(x: leaf.parentPoint.x + 124, y: leaf.parentPoint.y),
+                                to: leaf.point,
                                 state: leaf.progress.state
                             )
                         }
@@ -249,7 +283,6 @@ struct KnowledgeMapView: View {
                     .frame(width: 900, height: 1200)
                     .allowsHitTesting(false)
 
-                    // Root node
                     treeNodePill(
                         title: "\(selectedSubject.shortNameZh) \(totalDone)/\(totalNodes)",
                         state: totalDone > 0 ? .reviewed : .learned,
@@ -258,15 +291,13 @@ struct KnowledgeMapView: View {
                     )
                     .position(x: layout.rootPoint.x + 46, y: layout.rootPoint.y)
 
-                    // Chapter nodes
                     ForEach(layout.chapters, id: \.chapter.id) { cp in
                         Button {
-                            withAnimation(.spring(response: 0.3, dampingFraction: 0.84)) {
+                            withAnimation(mapAnimation(.spring(response: 0.3, dampingFraction: 0.84))) {
                                 if expandedChapters.contains(cp.chapter.id) {
                                     expandedChapters.remove(cp.chapter.id)
                                 } else {
                                     expandedChapters.insert(cp.chapter.id)
-                                    // Smoothly auto-pan so expanded leaves enter view
                                     panOffset.width = min(panOffset.width, -62)
                                 }
                             }
@@ -282,10 +313,9 @@ struct KnowledgeMapView: View {
                         .position(x: cp.point.x + 62, y: cp.point.y)
                     }
 
-                    // Leaf nodes
                     ForEach(layout.leaves, id: \.node.id) { lp in
                         Button {
-                            withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                            withAnimation(mapAnimation(.spring(response: 0.25, dampingFraction: 0.85))) {
                                 selectedNode = lp.node
                             }
                         } label: {
@@ -309,9 +339,7 @@ struct KnowledgeMapView: View {
             .contentShape(Rectangle())
             .gesture(
                 DragGesture()
-                    .onChanged { value in
-                        dragDelta = value.translation
-                    }
+                    .onChanged { value in dragDelta = value.translation }
                     .onEnded { value in
                         panOffset.width += value.translation.width
                         panOffset.height += value.translation.height
@@ -320,16 +348,13 @@ struct KnowledgeMapView: View {
             )
             .simultaneousGesture(
                 MagnifyGesture()
-                    .onChanged { value in
-                        pinchDelta = value.magnification
-                    }
+                    .onChanged { value in pinchDelta = value.magnification }
                     .onEnded { value in
                         zoomScale = min(1.4, max(0.55, zoomScale * value.magnification))
                         pinchDelta = 1.0
                     }
             )
 
-            // Bottom inspector toast when a leaf node is tapped
             if let node = selectedNode {
                 nodeInspectorToast(for: node)
                     .padding(.leading, 12)
@@ -338,20 +363,19 @@ struct KnowledgeMapView: View {
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
-            // Floating zoom & center dock (NotebookLM style)
             VStack(spacing: 6) {
                 zoomCircleButton("plus") {
-                    withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                    withAnimation(mapAnimation(.spring(response: 0.25, dampingFraction: 0.85))) {
                         zoomScale = min(1.4, zoomScale + 0.15)
                     }
                 }
                 zoomCircleButton("minus") {
-                    withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                    withAnimation(mapAnimation(.spring(response: 0.25, dampingFraction: 0.85))) {
                         zoomScale = max(0.55, zoomScale - 0.15)
                     }
                 }
                 zoomCircleButton("scope") {
-                    withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+                    withAnimation(mapAnimation(.spring(response: 0.3, dampingFraction: 0.85))) {
                         resetCamera()
                     }
                 }
@@ -436,9 +460,7 @@ struct KnowledgeMapView: View {
 
     private func nodeInspectorToast(for node: KnowledgeNode) -> some View {
         let prog = currentProgress[node.id] ?? KnowledgeNodeProgress(state: .unlearned, reviewCount: 0, linkedSessionIds: [])
-        let linkedCard = prog.linkedSessionIds
-            .compactMap { sid in allSessions.first(where: { $0.id == sid && $0.hasReviewCard }) }
-            .first
+        let linkedCard = bestReviewCard(for: prog)
         let accent = MonolithPalette.accent(for: colorScheme)
 
         return HStack(spacing: 10) {
@@ -496,7 +518,6 @@ struct KnowledgeMapView: View {
 
         return ScrollView {
             LazyVStack(spacing: 12) {
-                // Overall mastery card
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(alignment: .firstTextBaseline) {
                         Text("\(selectedSubject.shortNameZh) 点亮进度")
@@ -528,7 +549,6 @@ struct KnowledgeMapView: View {
                 .padding(14)
                 .monolithGlassCard(cornerRadius: 20)
 
-                // Chapter cards
                 ForEach(currentCatalog.chapters) { chapter in
                     chapterStarCard(chapter)
                 }
@@ -560,8 +580,7 @@ struct KnowledgeMapView: View {
                     let symbol = prog.state == .reviewed ? "sparkle" : (prog.state == .learned ? "circle.lefthalf.filled" : "circle")
 
                     Button {
-                        if let sid = prog.linkedSessionIds.first,
-                           let card = allSessions.first(where: { $0.id == sid && $0.hasReviewCard }) {
+                        if let card = bestReviewCard(for: prog) {
                             inspectingSession = card
                         } else {
                             coordinator.selectTask("\(selectedSubject.shortNameZh) · \(node.title)")
@@ -656,29 +675,5 @@ struct KnowledgeMapView: View {
         dragDelta = .zero
         zoomScale = 0.88
         pinchDelta = 1.0
-    }
-}
-
-private struct NodeReviewSheet: View {
-    let session: LocalStudySession
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        NavigationStack {
-            ZStack {
-                MonolithCanvasBackground()
-                if let html = session.reviewHtml {
-                    ReviewHtmlWebView(html: html, colorScheme: colorScheme)
-                }
-            }
-            .navigationTitle(session.reviewDisplayTitle)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("关闭") { dismiss() }
-                }
-            }
-        }
     }
 }

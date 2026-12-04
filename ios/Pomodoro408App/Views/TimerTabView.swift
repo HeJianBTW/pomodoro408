@@ -480,17 +480,6 @@ struct TimerTabView: View {
     }
 }
 
-private struct ConditionalGlassCapsule: ViewModifier {
-    let enabled: Bool
-    func body(content: Content) -> some View {
-        if enabled {
-            content.monolithGlassCapsule(interactive: true)
-        } else {
-            content
-        }
-    }
-}
-
 private struct ConditionalMatchedGeometry<ID: Hashable>: ViewModifier {
     let id: ID
     let namespace: Namespace.ID

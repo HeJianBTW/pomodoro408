@@ -3,13 +3,12 @@ package com.pomodoro408.service;
 import com.pomodoro408.api.ApiException;
 import com.pomodoro408.domain.DomainValidator;
 import com.pomodoro408.domain.SessionStatus;
-import com.pomodoro408.domain.StudySessionDto;
-import com.pomodoro408.domain.StudyTaskRow;
 import com.pomodoro408.domain.Subject;
-import com.pomodoro408.domain.TaskStatus;
 import com.pomodoro408.domain.UtcTime;
 import com.pomodoro408.repository.StudySessionRepository;
+import com.pomodoro408.repository.StudySessionRepository.SessionStatRow;
 import com.pomodoro408.repository.StudyTaskRepository;
+import com.pomodoro408.repository.StudyTaskRepository.TaskWeaknessCounts;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
@@ -48,7 +47,7 @@ public class StatsService {
 
         String fromUtc = DomainValidator.startOfDayUtc(from, zone);
         String toUtc = DomainValidator.startOfNextDayUtc(to, zone);
-        List<StudySessionDto> sessions = sessionRepository.findActiveInRange(fromUtc, toUtc);
+        List<SessionStatRow> sessions = sessionRepository.findActiveStatsInRange(fromUtc, toUtc);
 
         long totalActualSeconds = 0L;
         long totalCompletedPomodoros = 0L;
@@ -69,7 +68,7 @@ public class StatsService {
             }
         }
 
-        for (StudySessionDto session : sessions) {
+        for (SessionStatRow session : sessions) {
             long sec = session.actualSeconds();
             totalActualSeconds += sec;
 
@@ -142,19 +141,16 @@ public class StatsService {
 
         String fromUtc = DomainValidator.startOfDayUtc(from, zone);
         String toUtc = DomainValidator.startOfNextDayUtc(today, zone);
-        List<StudySessionDto> sessions = sessionRepository.findActiveInRange(fromUtc, toUtc);
-        List<StudyTaskRow> activeTasks = taskRepository.findAllActive(null, null);
+        List<SessionStatRow> sessions = sessionRepository.findActiveStatsInRange(fromUtc, toUtc);
+        String todayStr = today.toString();
+        Map<Subject, TaskWeaknessCounts> taskCounts = taskRepository.countUnfinishedAndOverdueBySubject(todayStr);
 
         Map<Subject, MutableBucket> buckets = new EnumMap<>(Subject.class);
-        Map<Subject, Long> unfinishedTasks = new EnumMap<>(Subject.class);
-        Map<Subject, Long> overdueTasks = new EnumMap<>(Subject.class);
         for (Subject s : CORE_SUBJECTS) {
             buckets.put(s, new MutableBucket());
-            unfinishedTasks.put(s, 0L);
-            overdueTasks.put(s, 0L);
         }
 
-        for (StudySessionDto session : sessions) {
+        for (SessionStatRow session : sessions) {
             MutableBucket b = buckets.get(session.subject());
             if (b == null) {
                 continue;
@@ -164,17 +160,6 @@ public class StatsService {
             boolean isCompleted = session.status() == SessionStatus.COMPLETED;
             boolean isInterrupted = session.status() == SessionStatus.INTERRUPTED;
             b.add(session.actualSeconds(), isCompletedOrManual, isCompleted, isInterrupted);
-        }
-
-        String todayStr = today.toString();
-        for (StudyTaskRow task : activeTasks) {
-            if (!buckets.containsKey(task.subject()) || task.status() == TaskStatus.DONE) {
-                continue;
-            }
-            unfinishedTasks.merge(task.subject(), 1L, Long::sum);
-            if (task.dueDate() != null && task.dueDate().compareTo(todayStr) < 0) {
-                overdueTasks.merge(task.subject(), 1L, Long::sum);
-            }
         }
 
         long coreTotalSeconds = CORE_SUBJECTS.stream()
@@ -193,6 +178,7 @@ public class StatsService {
             double share = coreTotalSeconds == 0 ? 0.0 : (double) b.actualSeconds / coreTotalSeconds;
             double avg = b.sessionCount == 0 ? 0.0 : (double) b.actualSeconds / b.sessionCount;
             double rate = computeInterruptRate(b.completedNonManual, b.interruptedCount);
+            TaskWeaknessCounts counts = taskCounts.getOrDefault(s, new TaskWeaknessCounts(0L, 0L));
             subjects.add(new SubjectWeakness(
                     s,
                     b.actualSeconds,
@@ -200,8 +186,8 @@ public class StatsService {
                     b.sessionCount,
                     avg,
                     rate,
-                    unfinishedTasks.get(s),
-                    overdueTasks.get(s)));
+                    counts.unfinishedCount(),
+                    counts.overdueCount()));
         }
 
         return new WeaknessReport(days, from.toString(), todayStr, zone.getId(), weakest, subjects);

@@ -26,6 +26,8 @@ public class SqliteDataSourceConfig {
         SQLiteConfig sqliteConfig = new SQLiteConfig();
         sqliteConfig.enforceForeignKeys(true);
         sqliteConfig.setBusyTimeout(5000);
+        sqliteConfig.setTransactionMode(SQLiteConfig.TransactionMode.IMMEDIATE);
+        sqliteConfig.setSynchronous(SQLiteConfig.SynchronousMode.NORMAL);
 
         SQLiteDataSource sqliteDataSource = new SQLiteDataSource(sqliteConfig);
         sqliteDataSource.setUrl(jdbcUrl);

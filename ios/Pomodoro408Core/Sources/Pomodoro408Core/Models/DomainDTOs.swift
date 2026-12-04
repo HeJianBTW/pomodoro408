@@ -222,7 +222,8 @@ public struct SyncSessionUploadDTO: Codable, Equatable, Sendable {
         self.createdAt = session.createdAt
         self.updatedAt = session.updatedAt
         self.deletedAt = session.deletedAt
-        self.reviewHtml = session.reviewHtml
+        // reviewHtml is server-authoritative; omitting it on upload cuts payload ~80x and prevents stale v1 overwrites.
+        self.reviewHtml = nil
         self.reviewStatus = session.reviewStatus
         self.reviewCount = session.reviewCount
         self.lastReviewedAt = session.lastReviewedAt

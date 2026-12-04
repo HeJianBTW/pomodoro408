@@ -5,12 +5,30 @@ import SwiftData
 @MainActor
 final class SwiftDataSyncStore: SyncLocalStore {
     private let modelContext: ModelContext
+    private var generation: Int = 0
+    private var activeRunGeneration: Int = 0
 
     init(modelContext: ModelContext) {
         self.modelContext = modelContext
     }
 
+    /// Invalidates any in-flight sync run and resets the sync cursor (used when switching server URLs).
+    func resetCursorForServerChange() {
+        generation += 1
+        do {
+            if let meta = try fetchMetadata() {
+                meta.lastSyncSeq = 0
+                meta.lastSyncAt = nil
+                meta.lastError = nil
+                try modelContext.save()
+            }
+        } catch {
+            modelContext.rollback()
+        }
+    }
+
     func loadSyncSnapshot() async throws -> LocalSyncSnapshot {
+        activeRunGeneration = generation
         let meta = try fetchMetadata()
         let pendingRaw = SyncState.PENDING.rawValue
 
@@ -36,10 +54,25 @@ final class SwiftDataSyncStore: SyncLocalStore {
     }
 
     func applySyncResult(_ payload: SyncApplyPayload) async throws {
-        // Fetch all needed objects before mutating anything so mid-flight fetch errors leave context clean
+        // Discard stale response if server URL changed mid-flight.
+        guard activeRunGeneration == generation else { return }
+
         let existingMeta = try fetchMetadata()
-        let allTasks = try modelContext.fetch(FetchDescriptor<LocalStudyTask>())
-        let allSessions = try modelContext.fetch(FetchDescriptor<LocalStudySession>())
+
+        // Fetch ONLY the rows touched by this sync response or accepted upload batch (O(K) instead of O(N) full-table scan).
+        let neededTaskIds = Set(payload.response.tasks.map(\.id)).union(payload.uploadedTaskRevisions.keys)
+        let neededSessionIds = Set(payload.response.sessions.map(\.id)).union(payload.uploadedSessionRevisions.keys)
+
+        let matchedTasks: [LocalStudyTask] = neededTaskIds.isEmpty
+            ? []
+            : try modelContext.fetch(FetchDescriptor<LocalStudyTask>(
+                predicate: #Predicate { neededTaskIds.contains($0.id) }
+            ))
+        let matchedSessions: [LocalStudySession] = neededSessionIds.isEmpty
+            ? []
+            : try modelContext.fetch(FetchDescriptor<LocalStudySession>(
+                predicate: #Predicate { neededSessionIds.contains($0.id) }
+            ))
 
         do {
             let meta: LocalSyncMetadata
@@ -53,7 +86,7 @@ final class SwiftDataSyncStore: SyncLocalStore {
             let acceptedTaskIds = Set(payload.response.acceptedTaskIds)
             let acceptedSessionIds = Set(payload.response.acceptedSessionIds)
 
-            var taskById = Dictionary(uniqueKeysWithValues: allTasks.map { ($0.id, $0) })
+            var taskById = Dictionary(uniqueKeysWithValues: matchedTasks.map { ($0.id, $0) })
             for serverTask in payload.response.tasks {
                 if let existing = taskById[serverTask.id] {
                     if serverTask.deletedAt == nil, existing.syncState == .PENDING {
@@ -78,7 +111,7 @@ final class SwiftDataSyncStore: SyncLocalStore {
                 }
             }
 
-            var sessionById = Dictionary(uniqueKeysWithValues: allSessions.map { ($0.id, $0) })
+            var sessionById = Dictionary(uniqueKeysWithValues: matchedSessions.map { ($0.id, $0) })
             for serverSession in payload.response.sessions {
                 if let existing = sessionById[serverSession.id] {
                     if serverSession.deletedAt == nil, existing.syncState == .PENDING {
@@ -119,12 +152,21 @@ final class SwiftDataSyncStore: SyncLocalStore {
         message: String,
         isClientError: Bool
     ) async throws {
+        guard activeRunGeneration == generation else { return }
+
         let existingMeta = try fetchMetadata()
-        let allTasks = (isClientError && !taskRevisions.isEmpty)
-            ? try modelContext.fetch(FetchDescriptor<LocalStudyTask>())
+        let taskIds = Set(taskRevisions.keys)
+        let sessionIds = Set(sessionRevisions.keys)
+
+        let matchedTasks: [LocalStudyTask] = (isClientError && !taskIds.isEmpty)
+            ? try modelContext.fetch(FetchDescriptor<LocalStudyTask>(
+                predicate: #Predicate { taskIds.contains($0.id) }
+            ))
             : []
-        let allSessions = (isClientError && !sessionRevisions.isEmpty)
-            ? try modelContext.fetch(FetchDescriptor<LocalStudySession>())
+        let matchedSessions: [LocalStudySession] = (isClientError && !sessionIds.isEmpty)
+            ? try modelContext.fetch(FetchDescriptor<LocalStudySession>(
+                predicate: #Predicate { sessionIds.contains($0.id) }
+            ))
             : []
 
         do {
@@ -138,12 +180,12 @@ final class SwiftDataSyncStore: SyncLocalStore {
             meta.lastError = message
 
             if isClientError {
-                for task in allTasks {
+                for task in matchedTasks {
                     if let rev = taskRevisions[task.id], task.localRevision == rev {
                         task.syncState = .FAILED
                     }
                 }
-                for session in allSessions {
+                for session in matchedSessions {
                     if let rev = sessionRevisions[session.id], session.localRevision == rev {
                         session.syncState = .FAILED
                     }

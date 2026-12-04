@@ -3,6 +3,7 @@ import UIKit
 import WebKit
 
 struct ReviewHtmlWebView: UIViewRepresentable {
+    let documentId: String
     let html: String
     let colorScheme: ColorScheme
     var onScrollImmersionChanged: ((Bool) -> Void)? = nil
@@ -18,12 +19,8 @@ struct ReviewHtmlWebView: UIViewRepresentable {
         webView.navigationDelegate = context.coordinator
         webView.scrollView.delegate = context.coordinator
         webView.isOpaque = true
-        let bgColor = colorScheme == .dark
-            ? UIColor(red: 27.0 / 255.0, green: 28.0 / 255.0, blue: 32.0 / 255.0, alpha: 1)
-            : UIColor.secondarySystemGroupedBackground
-        webView.backgroundColor = bgColor
-        webView.underPageBackgroundColor = bgColor
-        webView.scrollView.backgroundColor = bgColor
+        applyBackground(to: webView, scheme: colorScheme)
+        context.coordinator.lastColorScheme = colorScheme
         webView.scrollView.showsHorizontalScrollIndicator = false
         webView.scrollView.alwaysBounceHorizontal = false
         webView.scrollView.contentInsetAdjustmentBehavior = .never
@@ -32,18 +29,30 @@ struct ReviewHtmlWebView: UIViewRepresentable {
 
     func updateUIView(_ webView: WKWebView, context: Context) {
         context.coordinator.onScrollImmersionChanged = onScrollImmersionChanged
-        let bgColor = colorScheme == .dark
+
+        if context.coordinator.lastColorScheme != colorScheme {
+            context.coordinator.lastColorScheme = colorScheme
+            applyBackground(to: webView, scheme: colorScheme)
+        }
+
+        let key = "\(colorScheme == .dark ? "d" : "l")::\(documentId)"
+        guard context.coordinator.lastLoadedKey != key else { return }
+
+        let prepared = Self.prepareHtml(html, colorScheme: colorScheme)
+        context.coordinator.lastLoadedKey = key
+        context.coordinator.lastPreparedHtml = prepared
+        context.coordinator.resetScrollTracking()
+        webView.scrollView.setContentOffset(.zero, animated: false)
+        webView.loadHTMLString(prepared, baseURL: nil)
+    }
+
+    private func applyBackground(to webView: WKWebView, scheme: ColorScheme) {
+        let bgColor = scheme == .dark
             ? UIColor(red: 27.0 / 255.0, green: 28.0 / 255.0, blue: 32.0 / 255.0, alpha: 1)
             : UIColor.secondarySystemGroupedBackground
         webView.backgroundColor = bgColor
         webView.underPageBackgroundColor = bgColor
         webView.scrollView.backgroundColor = bgColor
-
-        let key = "\(colorScheme == .dark ? "dark" : "light")::\(html.hashValue)::\(html.count)"
-        guard context.coordinator.lastLoadedKey != key else { return }
-        context.coordinator.lastLoadedKey = key
-        context.coordinator.resetScrollTracking()
-        webView.loadHTMLString(Self.prepareHtml(html, colorScheme: colorScheme), baseURL: nil)
     }
 
     private static func prepareHtml(_ rawHtml: String, colorScheme: ColorScheme) -> String {
@@ -69,7 +78,9 @@ struct ReviewHtmlWebView: UIViewRepresentable {
               --radius: 16px;
               """
 
-        let overrideCss = """
+        // Strict CSP blocks remote script execution, external fetches, and data exfiltration from AI-generated HTML.
+        let headInject = """
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none';">
         <style id="pomodoro408-theme">
         :root { \(themeVars) }
         html, body {
@@ -101,14 +112,16 @@ struct ReviewHtmlWebView: UIViewRepresentable {
 
         if let range = rawHtml.range(of: "</head>", options: .caseInsensitive) {
             var copy = rawHtml
-            copy.insert(contentsOf: overrideCss, at: range.lowerBound)
+            copy.insert(contentsOf: headInject, at: range.lowerBound)
             return copy
         }
-        return "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"UTF-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\(overrideCss)</head><body>\(rawHtml)</body></html>"
+        return "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"UTF-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\(headInject)</head><body>\(rawHtml)</body></html>"
     }
 
     final class Coordinator: NSObject, WKNavigationDelegate, UIScrollViewDelegate {
         var lastLoadedKey: String?
+        var lastColorScheme: ColorScheme?
+        var lastPreparedHtml: String?
         var onScrollImmersionChanged: ((Bool) -> Void)?
         private var lastOffsetY: CGFloat = 0
         private var isImmersive = false
@@ -121,7 +134,10 @@ struct ReviewHtmlWebView: UIViewRepresentable {
             lastOffsetY = 0
             if isImmersive {
                 isImmersive = false
-                onScrollImmersionChanged?(false)
+                let cb = onScrollImmersionChanged
+                DispatchQueue.main.async {
+                    cb?(false)
+                }
             }
         }
 
@@ -152,11 +168,77 @@ struct ReviewHtmlWebView: UIViewRepresentable {
             decidePolicyFor navigationAction: WKNavigationAction,
             decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void
         ) {
+            // Only allow initial in-memory HTML loads (about:blank); cancel link clicks & script-driven navigations.
+            if let url = navigationAction.request.url, url.absoluteString != "about:blank" {
+                decisionHandler(.cancel)
+                return
+            }
             if navigationAction.navigationType == .linkActivated {
                 decisionHandler(.cancel)
                 return
             }
             decisionHandler(.allow)
+        }
+
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
+            lastLoadedKey = nil
+        }
+
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
+            lastLoadedKey = nil
+        }
+
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            // Auto-recover if iOS jettisons the WebKit content process under memory pressure.
+            if let html = lastPreparedHtml {
+                webView.loadHTMLString(html, baseURL: nil)
+            } else {
+                lastLoadedKey = nil
+            }
+        }
+    }
+}
+
+/// Unified full-screen review card sheet shared by ReviewTabView and KnowledgeMapView.
+struct ReviewReaderSheet: View {
+    let session: LocalStudySession
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var showRaw = false
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                MonolithCanvasBackground()
+                if showRaw {
+                    ScrollView {
+                        Text(session.note ?? "")
+                            .font(.body)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(18)
+                    }
+                } else if let html = session.reviewHtml {
+                    ReviewHtmlWebView(
+                        documentId: "\(session.id)::\(session.updatedAt)::\(html.count)",
+                        html: html,
+                        colorScheme: colorScheme
+                    )
+                }
+            }
+            .navigationTitle(session.reviewDisplayTitle)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("关闭") { dismiss() }
+                }
+                if let note = session.note, !note.isEmpty {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button(showRaw ? "图文" : "原文") {
+                            showRaw.toggle()
+                        }
+                    }
+                }
+            }
         }
     }
 }

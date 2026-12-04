@@ -39,11 +39,12 @@ struct HistoryTabView: View {
     }
 
     var body: some View {
+        let groups = groupedByDate
         NavigationStack {
             ZStack {
                 MonolithCanvasBackground()
 
-                if groupedByDate.isEmpty {
+                if groups.isEmpty {
                     ContentUnavailableView(
                         "暂无记录",
                         systemImage: "stopwatch",
@@ -61,7 +62,7 @@ struct HistoryTabView: View {
                                     .monolithGlassCard(cornerRadius: 16)
                             }
 
-                            ForEach(groupedByDate, id: \.date) { group in
+                            ForEach(groups, id: \.date) { group in
                                 VStack(alignment: .leading, spacing: 10) {
                                     HStack {
                                         Text(group.date)

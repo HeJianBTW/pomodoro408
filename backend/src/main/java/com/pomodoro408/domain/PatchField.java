@@ -32,6 +32,10 @@ public final class PatchField<T> {
         return new PatchField<>(true, value);
     }
 
+    public static <T> PatchField<T> ofNullable(T value) {
+        return value == null ? absent() : of(value);
+    }
+
     public boolean isPresent() {
         return present;
     }

@@ -202,16 +202,25 @@ class T05McpTest {
         assertThat(conflictResult.path("isError").asBoolean(false)).isTrue();
         assertThat(conflictResult.get("content").get(0).get("text").asText()).contains("IDEMPOTENCY_CONFLICT");
 
-        // 5b. save_session_review_html + mark_session_reviewed
+        // 5b. save_session_review_html + mark_session_reviewed (compact MCP view omits raw reviewHtml)
         JsonNode savedReview = parseToolJson(callTool(
                 sessionId,
                 "save_session_review_html",
                 Map.of(
                         "id", reqId,
                         "reviewHtml", "<!DOCTYPE html><html><body><h1>OS Review</h1></body></html>")));
-        assertThat(savedReview.get("reviewHtml").asText()).contains("OS Review");
+        assertThat(savedReview.get("hasReview").asBoolean()).isTrue();
+        assertThat(savedReview.get("reviewHtmlBytes").asInt()).isGreaterThan(0);
+        assertThat(savedReview.has("reviewHtml")).isFalse();
         assertThat(savedReview.get("reviewStatus").asText()).isEqualTo("PENDING");
         assertThat(savedReview.get("reviewCount").asInt()).isEqualTo(0);
+
+        JsonNode oversizedReview = callTool(
+                sessionId,
+                "save_session_review_html",
+                Map.of("id", reqId, "reviewHtml", "<html>" + "a".repeat(512 * 1024) + "</html>"));
+        assertThat(oversizedReview.path("isError").asBoolean(false)).isTrue();
+        assertThat(oversizedReview.get("content").get(0).get("text").asText()).contains("VALIDATION_ERROR");
 
         JsonNode markedReviewed = parseToolJson(callTool(
                 sessionId,

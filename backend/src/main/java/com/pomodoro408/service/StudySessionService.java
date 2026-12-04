@@ -2,6 +2,7 @@ package com.pomodoro408.service;
 
 import com.pomodoro408.api.ApiException;
 import com.pomodoro408.domain.DomainValidator;
+import com.pomodoro408.domain.McpSessionView;
 import com.pomodoro408.domain.PatchField;
 import com.pomodoro408.domain.ReviewStatus;
 import com.pomodoro408.domain.SessionMode;
@@ -56,6 +57,30 @@ public class StudySessionService {
             String timezone,
             int limit,
             int offset) {
+        DateRange range = validateListParams(fromDate, toDate, timezone, limit, offset);
+        List<StudySessionDto> items =
+                sessionRepository.findActiveFiltered(subject, status, range.fromUtc(), range.toUtc(), limit, offset);
+        long total = sessionRepository.countActiveFiltered(subject, status, range.fromUtc(), range.toUtc());
+        return new SessionPage(items, total, limit, offset);
+    }
+
+    public McpSessionPage listSessionSummaries(
+            Subject subject,
+            SessionStatus status,
+            String fromDate,
+            String toDate,
+            String timezone,
+            int limit,
+            int offset) {
+        DateRange range = validateListParams(fromDate, toDate, timezone, limit, offset);
+        List<McpSessionView> items = sessionRepository.findActiveFilteredSummaries(
+                subject, status, range.fromUtc(), range.toUtc(), limit, offset);
+        long total = sessionRepository.countActiveFiltered(subject, status, range.fromUtc(), range.toUtc());
+        return new McpSessionPage(items, total, limit, offset);
+    }
+
+    private DateRange validateListParams(
+            String fromDate, String toDate, String timezone, int limit, int offset) {
         if (limit < 1 || limit > 100) {
             throw ApiException.validation("limit must be between 1 and 100");
         }
@@ -70,12 +95,10 @@ public class StudySessionService {
         }
         String fromUtc = from == null ? null : DomainValidator.startOfDayUtc(from, zone);
         String toUtc = to == null ? null : DomainValidator.startOfNextDayUtc(to, zone);
-
-        List<StudySessionDto> items =
-                sessionRepository.findActiveFiltered(subject, status, fromUtc, toUtc, limit, offset);
-        long total = sessionRepository.countActiveFiltered(subject, status, fromUtc, toUtc);
-        return new SessionPage(items, total, limit, offset);
+        return new DateRange(fromUtc, toUtc);
     }
+
+    private record DateRange(String fromUtc, String toUtc) {}
 
     public StudySessionDto getSession(String id) {
         String validId = DomainValidator.requireUuid(id, "id");
@@ -153,7 +176,10 @@ public class StudySessionService {
         StudySessionDto existing = sessionRepository
                 .findActiveById(validId)
                 .orElseThrow(() -> ApiException.notFound("Session not found: " + validId));
+        return applyPatch(existing, cmd);
+    }
 
+    private StudySessionDto applyPatch(StudySessionDto existing, PatchSessionCommand cmd) {
         Subject subject = existing.subject();
         if (cmd.subject().isPresent()) {
             if (cmd.subject().getValue() == null) {
@@ -250,7 +276,7 @@ public class StudySessionService {
                 existing.reviewCount(),
                 existing.lastReviewedAt());
         sessionRepository.update(updated);
-        log.info("Updated study session id={} syncSeq={}", validId, seq);
+        log.info("Updated study session id={} syncSeq={}", existing.id(), seq);
         return updated;
     }
 
@@ -262,29 +288,7 @@ public class StudySessionService {
                 .orElseThrow(() -> ApiException.notFound("Session not found: " + validId));
         String now = UtcTime.nowString();
         long seq = syncSequenceRepository.nextSeq();
-        StudySessionDto deleted = new StudySessionDto(
-                existing.id(),
-                existing.subject(),
-                existing.topicTag(),
-                existing.taskId(),
-                existing.mode(),
-                existing.status(),
-                existing.plannedMinutes(),
-                existing.actualSeconds(),
-                existing.startedAt(),
-                existing.endedAt(),
-                existing.interruptReason(),
-                existing.note(),
-                existing.source(),
-                existing.createdAt(),
-                now,
-                seq,
-                now,
-                existing.reviewHtml(),
-                existing.reviewStatus(),
-                existing.reviewCount(),
-                existing.lastReviewedAt());
-        sessionRepository.update(deleted);
+        sessionRepository.update(existing.softDeleted(now, seq));
         log.info("Soft-deleted study session id={} syncSeq={}", validId, seq);
     }
 
@@ -396,11 +400,11 @@ public class StudySessionService {
             endedAtField = PatchField.of(DomainValidator.formatUtc(newEnd, "endedAt"));
         }
 
-        return patchSession(
-                validId,
+        return applyPatch(
+                existing,
                 new PatchSessionCommand(
-                        subject == null ? PatchField.absent() : PatchField.of(subject),
-                        topicTag == null ? PatchField.absent() : PatchField.of(topicTag),
+                        PatchField.ofNullable(subject),
+                        PatchField.ofNullable(topicTag),
                         PatchField.absent(),
                         PatchField.absent(),
                         PatchField.absent(),
@@ -409,7 +413,7 @@ public class StudySessionService {
                         PatchField.absent(),
                         endedAtField,
                         PatchField.absent(),
-                        note == null ? PatchField.absent() : PatchField.of(note)));
+                        PatchField.ofNullable(note)));
     }
 
     @Transactional
@@ -421,32 +425,18 @@ public class StudySessionService {
         if (reviewHtmlRaw == null || reviewHtmlRaw.trim().isEmpty()) {
             throw ApiException.validation("reviewHtml must not be blank");
         }
-        String html = reviewHtmlRaw.trim();
+        String html = DomainValidator.optionalBoundedUtf8(
+                reviewHtmlRaw.trim(), "reviewHtml", DomainValidator.MAX_REVIEW_HTML_BYTES);
         ReviewStatus targetStatus = reviewStatus != null ? reviewStatus : ReviewStatus.PENDING;
-        String now = UtcTime.nowString();
+        int nextCount = targetStatus == ReviewStatus.REVIEWED
+                ? Math.max(1, existing.reviewCount())
+                : existing.reviewCount();
+        String nextReviewedAt = targetStatus == ReviewStatus.REVIEWED
+                ? (existing.lastReviewedAt() != null ? existing.lastReviewedAt() : UtcTime.nowString())
+                : existing.lastReviewedAt();
         long seq = syncSequenceRepository.nextSeq();
-        StudySessionDto updated = new StudySessionDto(
-                existing.id(),
-                existing.subject(),
-                existing.topicTag(),
-                existing.taskId(),
-                existing.mode(),
-                existing.status(),
-                existing.plannedMinutes(),
-                existing.actualSeconds(),
-                existing.startedAt(),
-                existing.endedAt(),
-                existing.interruptReason(),
-                existing.note(),
-                existing.source(),
-                existing.createdAt(),
-                now,
-                seq,
-                null,
-                html,
-                targetStatus,
-                existing.reviewCount(),
-                existing.lastReviewedAt());
+        // Preserve existing.updatedAt() so offline client edits to note/topicTag are never clobbered by LWW.
+        StudySessionDto updated = existing.withReview(html, targetStatus, nextCount, nextReviewedAt, seq);
         sessionRepository.update(updated);
         log.info("Saved review HTML for session id={} status={} syncSeq={}", validId, targetStatus, seq);
         return updated;
@@ -465,28 +455,8 @@ public class StudySessionService {
         int nextCount = status == ReviewStatus.REVIEWED ? existing.reviewCount() + 1 : existing.reviewCount();
         String nextReviewedAt = status == ReviewStatus.REVIEWED ? now : existing.lastReviewedAt();
         long seq = syncSequenceRepository.nextSeq();
-        StudySessionDto updated = new StudySessionDto(
-                existing.id(),
-                existing.subject(),
-                existing.topicTag(),
-                existing.taskId(),
-                existing.mode(),
-                existing.status(),
-                existing.plannedMinutes(),
-                existing.actualSeconds(),
-                existing.startedAt(),
-                existing.endedAt(),
-                existing.interruptReason(),
-                existing.note(),
-                existing.source(),
-                existing.createdAt(),
-                now,
-                seq,
-                null,
-                existing.reviewHtml(),
-                status,
-                nextCount,
-                nextReviewedAt);
+        // Preserve existing.updatedAt() so review-only server updates never overwrite offline client note edits.
+        StudySessionDto updated = existing.withReview(existing.reviewHtml(), status, nextCount, nextReviewedAt, seq);
         sessionRepository.update(updated);
         log.info("Updated review status for session id={} status={} count={} syncSeq={}", validId, status, nextCount, seq);
         return updated;
@@ -527,6 +497,8 @@ public class StudySessionService {
     }
 
     public record SessionPage(List<StudySessionDto> items, long total, int limit, int offset) {}
+
+    public record McpSessionPage(List<McpSessionView> items, long total, int limit, int offset) {}
 
     public record CreateSessionCommand(
             String id,

@@ -267,9 +267,63 @@ struct SyncEngineTests {
         await transport.setHandler { _ in
             throw SyncTransportError.clientError(statusCode: 400, code: "CLOCK_SKEW_TOO_LARGE", message: "Fast clock")
         }
+        let rSkew = try await engine.syncNow(baseURL: baseURL, token: "tok")
+        #expect(rSkew == .clientError(statusCode: 400, code: "CLOCK_SKEW_TOO_LARGE", message: "Fast clock"))
+        // Clock skew must NOT permanently poison pending records into FAILED
+        #expect(await store.tasks[taskId]?.syncState == .PENDING)
+
+        await transport.setHandler { _ in
+            throw SyncTransportError.clientError(statusCode: 400, code: "VALIDATION_ERROR", message: "Bad request")
+        }
         let r400 = try await engine.syncNow(baseURL: baseURL, token: "tok")
-        #expect(r400 == .clientError(statusCode: 400, code: "CLOCK_SKEW_TOO_LARGE", message: "Fast clock"))
+        #expect(r400 == .clientError(statusCode: 400, code: "VALIDATION_ERROR", message: "Bad request"))
         #expect(await store.tasks[taskId]?.syncState == .FAILED)
+    }
+
+    @Test("Session upload omits server-owned reviewHtml and every KnowledgeMap408 node matches its own title")
+    func uploadOmitsReviewHtmlAndKnowledgeMapSelfTitleMatches() {
+        let dto = StudySessionDTO(
+            id: "99999999-9999-4999-8999-999999999999",
+            subject: .CN,
+            topicTag: "计网 · 网络分类与性能指标",
+            mode: .STOPWATCH,
+            status: .COMPLETED,
+            plannedMinutes: 0,
+            actualSeconds: 1200,
+            startedAt: "2026-11-30T08:00:00.000Z",
+            endedAt: "2026-11-30T08:20:00.000Z",
+            source: .IOS,
+            createdAt: "2026-11-30T08:20:00.000Z",
+            updatedAt: "2026-11-30T08:20:00.000Z",
+            reviewHtml: "<html><body><h1>Big Card</h1></body></html>",
+            reviewStatus: .REVIEWED,
+            reviewCount: 2
+        )
+        let upload = SyncSessionUploadDTO(from: dto)
+        #expect(upload.reviewHtml == nil)
+        #expect(upload.reviewStatus == .REVIEWED)
+        #expect(upload.reviewCount == 2)
+
+        for cat in KnowledgeMap408.catalogs {
+            for node in cat.allNodes {
+                let s = StudySessionDTO(
+                    id: UUID().uuidString.lowercased(),
+                    subject: cat.subject,
+                    topicTag: "\(cat.subject.shortNameZh) · \(node.title)",
+                    mode: .STOPWATCH,
+                    status: .COMPLETED,
+                    plannedMinutes: 0,
+                    actualSeconds: 600,
+                    startedAt: "2026-11-30T08:00:00.000Z",
+                    endedAt: "2026-11-30T08:10:00.000Z",
+                    source: .IOS,
+                    createdAt: "2026-11-30T08:10:00.000Z",
+                    updatedAt: "2026-11-30T08:10:00.000Z"
+                )
+                let progress = KnowledgeMap408.resolveProgress(for: cat.subject, sessions: [s])
+                #expect(progress[node.id]?.state == .learned, "Node \(node.id) (\(node.title)) failed self-title match")
+            }
+        }
     }
 
     @Test("Mid-flight edit on previously SYNCED record is preserved and uploaded next round")

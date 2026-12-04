@@ -10,9 +10,9 @@ private enum ReviewSegment: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
-private struct ReviewUndoEntry {
-    let sessionId: String
-    let wasReviewed: Bool
+private enum ReviewUndoAction {
+    case reviewed(ReviewUndoSnapshot)
+    case deferred(sessionId: String)
 }
 
 struct ReviewTabView: View {
@@ -32,48 +32,72 @@ struct ReviewTabView: View {
     @State private var deferredOrderIds: [String] = []
     @State private var dragOffsetX: CGFloat = 0
     @State private var isDismissingCard = false
-    @State private var undoStack: [ReviewUndoEntry] = []
+    @State private var undoStack: [ReviewUndoAction] = []
     @State private var inspectingSession: LocalStudySession?
     @State private var isImmersiveReading = false
 
-    private var reviewSessions: [LocalStudySession] {
-        allSessions.filter { $0.hasReviewCard }
+    private struct DeckPartitions {
+        let totalReviewCount: Int
+        let pending: [LocalStudySession]
+        let reviewed: [LocalStudySession]
     }
 
-    private var pendingSessions: [LocalStudySession] {
-        let pending = reviewSessions.filter { $0.reviewStatus != .REVIEWED }
-        if deferredOrderIds.isEmpty {
-            return pending
+    /// Single-pass partition computed once per render (instead of 4x repeated filtering during swipe frames).
+    private func computePartitions() -> DeckPartitions {
+        var rawPending: [LocalStudySession] = []
+        var reviewed: [LocalStudySession] = []
+        for s in allSessions where s.hasReviewCard {
+            if s.reviewStatus == .REVIEWED {
+                reviewed.append(s)
+            } else {
+                rawPending.append(s)
+            }
         }
-        let deferredSet = Set(deferredOrderIds)
-        let front = pending.filter { !deferredSet.contains($0.id) }
-        let byId = Dictionary(uniqueKeysWithValues: pending.map { ($0.id, $0) })
-        let tail = deferredOrderIds.compactMap { byId[$0] }
-        return front + tail
-    }
-
-    private var reviewedSessions: [LocalStudySession] {
-        reviewSessions.filter { $0.reviewStatus == .REVIEWED }
+        let orderedPending: [LocalStudySession]
+        if deferredOrderIds.isEmpty {
+            orderedPending = rawPending
+        } else {
+            let deferredSet = Set(deferredOrderIds)
+            var front: [LocalStudySession] = []
+            var byId: [String: LocalStudySession] = [:]
+            front.reserveCapacity(rawPending.count)
+            for s in rawPending {
+                if deferredSet.contains(s.id) {
+                    byId[s.id] = s
+                } else {
+                    front.append(s)
+                }
+            }
+            let tail = deferredOrderIds.compactMap { byId[$0] }
+            orderedPending = front + tail
+        }
+        return DeckPartitions(
+            totalReviewCount: rawPending.count + reviewed.count,
+            pending: orderedPending,
+            reviewed: reviewed
+        )
     }
 
     var body: some View {
+        let partitions = computePartitions()
+
         ZStack {
             MonolithCanvasBackground()
 
             VStack(spacing: isImmersiveReading ? 0 : 6) {
                 if !isImmersiveReading {
-                    compactHeaderBar
+                    compactHeaderBar(pendingCount: partitions.pending.count, reviewedCount: partitions.reviewed.count)
                         .padding(.horizontal, 12)
                         .padding(.top, 4)
                         .transition(.move(edge: .top).combined(with: .opacity))
                 }
 
                 if segment == .pending {
-                    pendingDeckArea
+                    pendingDeckArea(partitions: partitions)
                         .padding(.horizontal, 6)
                         .padding(.bottom, 14)
                 } else {
-                    reviewedListArea
+                    reviewedListArea(reviewed: partitions.reviewed)
                         .padding(.horizontal, 12)
                 }
             }
@@ -85,13 +109,24 @@ struct ReviewTabView: View {
             }
         }
         .sheet(item: $inspectingSession) { session in
-            ReviewedReaderSheet(session: session)
+            ReviewReaderSheet(session: session)
         }
     }
 
-    private var compactHeaderBar: some View {
+    private func compactHeaderBar(pendingCount: Int, reviewedCount: Int) -> some View {
         ZStack {
-            segmentControl
+            HStack(spacing: 2) {
+                segmentButton(.pending, title: "待复习 \(pendingCount)")
+                segmentButton(.reviewed, title: "已复习 \(reviewedCount)")
+            }
+            .padding(3)
+            .background(
+                Capsule()
+                    .fill(colorScheme == .dark ? MonolithPalette.graphiteCard : Color(uiColor: .secondarySystemGroupedBackground))
+            )
+            .overlay(
+                Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 1 / displayScale)
+            )
 
             HStack {
                 Spacer()
@@ -119,21 +154,6 @@ struct ReviewTabView: View {
         .padding(.horizontal, 4)
     }
 
-    private var segmentControl: some View {
-        HStack(spacing: 2) {
-            segmentButton(.pending, title: "待复习 \(pendingSessions.count)")
-            segmentButton(.reviewed, title: "已复习 \(reviewedSessions.count)")
-        }
-        .padding(3)
-        .background(
-            Capsule()
-                .fill(colorScheme == .dark ? MonolithPalette.graphiteCard : Color(uiColor: .secondarySystemGroupedBackground))
-        )
-        .overlay(
-            Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 1 / displayScale)
-        )
-    }
-
     private func segmentButton(_ target: ReviewSegment, title: String) -> some View {
         let isSelected = segment == target
         let accent = MonolithPalette.accent(for: colorScheme)
@@ -156,82 +176,83 @@ struct ReviewTabView: View {
         .buttonStyle(.plain)
     }
 
-    private var progressBar: some View {
-        let total = reviewSessions.count
-        let done = reviewedSessions.count
-        let ratio = total > 0 ? Double(done) / Double(total) : 0
-        return HStack(spacing: 10) {
-            Text("\(done) / \(total)")
-                .font(.caption2.monospacedDigit())
-                .foregroundStyle(.secondary)
-
-            GeometryReader { geo in
-                ZStack(alignment: .leading) {
-                    Capsule()
-                        .fill(Color.primary.opacity(0.08))
-                    Capsule()
-                        .fill(Color(red: 110.0 / 255.0, green: 196.0 / 255.0, blue: 156.0 / 255.0))
-                        .frame(width: max(0, geo.size.width * ratio))
-                }
-            }
-            .frame(height: 4)
-        }
-        .padding(.horizontal, 2)
-    }
-
     @ViewBuilder
-    private var pendingDeckArea: some View {
-        if reviewSessions.isEmpty {
+    private func pendingDeckArea(partitions: DeckPartitions) -> some View {
+        if partitions.totalReviewCount == 0 {
             emptyStateCard(
                 icon: "sparkles.rectangle.stack",
                 title: "还没有图文复习卡片",
                 subtitle: "当 Muse 为你的学习记录生成图文复习页并同步后，卡片会自动出现在这里。"
             )
-        } else if pendingSessions.isEmpty {
+        } else if partitions.pending.isEmpty {
             emptyStateCard(
                 icon: "checkmark.circle.fill",
                 title: "今日复习已清零",
-                subtitle: "全部 \(reviewSessions.count) 张 408 卡片已完成复习。",
+                subtitle: "全部 \(partitions.totalReviewCount) 张 408 卡片已完成复习。",
                 actionTitle: "全部重刷一遍"
             ) {
-                for session in reviewedSessions {
-                    coordinator.resetSessionReview(session, decrementCount: false)
-                }
+                coordinator.resetAllReviewedSessions(partitions.reviewed)
                 deferredOrderIds.removeAll()
                 undoStack.removeAll()
             }
         } else {
+            let backCount = min(2, max(0, partitions.pending.count - 1))
+            let frontSession = partitions.pending[0]
             ZStack {
-                let visible = Array(pendingSessions.prefix(3).enumerated()).reversed()
-                ForEach(Array(visible), id: \.element.id) { index, session in
-                    let isFront = index == 0
-                    reviewCard(for: session, stackIndex: index, isFront: isFront)
+                // Lightweight opaque depth cards behind front card (0 WebView, 0 ghosting)
+                ForEach((1...max(1, backCount)).reversed(), id: \.self) { depth in
+                    if depth <= backCount {
+                        backPlaceholderCard(stackIndex: depth)
+                    }
                 }
+
+                // Stable front card identity reuses the single WKWebView across card transitions
+                frontReviewCard(for: frontSession)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
-    private func reviewCard(for session: LocalStudySession, stackIndex: Int, isFront: Bool) -> some View {
-        let accent = MonolithPalette.accent(for: colorScheme)
-        let rightProgress = isFront ? min(max((dragOffsetX - 24) / 70, 0), 1) : 0
-        let leftProgress = isFront ? min(max((-dragOffsetX - 24) / 70, 0), 1) : 0
-        let cardRadius: CGFloat = 32
+    private func backPlaceholderCard(stackIndex: Int) -> some View {
+        let opaqueFill = colorScheme == .dark
+            ? MonolithPalette.graphiteCard
+            : Color(uiColor: .secondarySystemGroupedBackground)
+        return RoundedRectangle(cornerRadius: 32, style: .continuous)
+            .fill(opaqueFill)
+            .overlay(
+                RoundedRectangle(cornerRadius: 32, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
+            )
+            .scaleEffect(max(0.92, 1.0 - CGFloat(stackIndex) * 0.04))
+            .offset(y: CGFloat(stackIndex) * 5)
+            .opacity(max(0.32, 1.0 - Double(stackIndex) * 0.34))
+            .zIndex(Double(10 - stackIndex))
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
 
+    private func frontReviewCard(for session: LocalStudySession) -> some View {
+        let accent = MonolithPalette.accent(for: colorScheme)
+        let rightProgress = min(max((dragOffsetX - 24) / 70, 0), 1)
+        let leftProgress = min(max((-dragOffsetX - 24) / 70, 0), 1)
+        let cardRadius: CGFloat = 32
         let opaqueFill = colorScheme == .dark
             ? MonolithPalette.graphiteCard
             : Color(uiColor: .secondarySystemGroupedBackground)
 
         return ZStack(alignment: .top) {
             Group {
-                if isFront, let html = session.reviewHtml {
-                    ReviewHtmlWebView(html: html, colorScheme: colorScheme) { immersive in
+                if let html = session.reviewHtml {
+                    ReviewHtmlWebView(
+                        documentId: "\(session.id)::\(session.updatedAt)::\(html.count)",
+                        html: html,
+                        colorScheme: colorScheme
+                    ) { immersive in
                         if isImmersiveReading != immersive {
                             isImmersiveReading = immersive
                         }
                     }
                 } else {
-                    // Back cards are lightweight opaque placeholders (0 WebView, 0 ghosting, 0 GPU bloat)
                     opaqueFill
                 }
             }
@@ -240,10 +261,7 @@ struct ReviewTabView: View {
             .clipShape(RoundedRectangle(cornerRadius: cardRadius, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: cardRadius, style: .continuous)
-                    .strokeBorder(
-                        isFront ? accent.opacity(colorScheme == .dark ? 0.24 : 0.2) : Color.primary.opacity(0.06),
-                        lineWidth: 1
-                    )
+                    .strokeBorder(accent.opacity(colorScheme == .dark ? 0.24 : 0.2), lineWidth: 1)
             )
 
             // Swipe feedback stamps
@@ -270,16 +288,18 @@ struct ReviewTabView: View {
             .padding(.top, 20)
             .allowsHitTesting(false)
         }
-        .scaleEffect(isFront ? 1.0 : max(0.92, 1.0 - CGFloat(stackIndex) * 0.04))
-        .offset(
-            x: isFront ? dragOffsetX : 0,
-            y: isFront ? 0 : CGFloat(stackIndex) * 5
-        )
-        .rotationEffect(.degrees(isFront && !reduceMotion ? Double(dragOffsetX / 24.0) : 0))
-        .opacity(isFront ? 1.0 : max(0.32, 1.0 - Double(stackIndex) * 0.34))
-        .zIndex(Double(10 - stackIndex))
-        .allowsHitTesting(isFront && !isDismissingCard)
-        .simultaneousGesture(isFront ? horizontalSwipeGesture(for: session) : nil)
+        .offset(x: reduceMotion ? 0 : dragOffsetX)
+        .opacity(reduceMotion && isDismissingCard ? 0 : 1)
+        .rotationEffect(.degrees(!reduceMotion ? Double(dragOffsetX / 24.0) : 0))
+        .zIndex(10)
+        .allowsHitTesting(!isDismissingCard)
+        .simultaneousGesture(horizontalSwipeGesture(for: session.id))
+        .accessibilityAction(named: "标为已复习") {
+            commitSwipe(sessionId: session.id, isReviewed: true)
+        }
+        .accessibilityAction(named: "稍后再看") {
+            commitSwipe(sessionId: session.id, isReviewed: false)
+        }
     }
 
     private func swipeStamp(title: String, color: Color, rotation: Double) -> some View {
@@ -296,13 +316,12 @@ struct ReviewTabView: View {
             .rotationEffect(.degrees(rotation))
     }
 
-    private func horizontalSwipeGesture(for session: LocalStudySession) -> some Gesture {
+    private func horizontalSwipeGesture(for sessionId: String) -> some Gesture {
         DragGesture(minimumDistance: 20, coordinateSpace: .local)
             .onChanged { value in
                 guard !isDismissingCard else { return }
                 let dx = value.translation.width
                 let dy = value.translation.height
-                // Only engage horizontal card swipe when clearly horizontal; let vertical scrolling win
                 if abs(dx) > abs(dy) * 1.25 || abs(dragOffsetX) > 12 {
                     dragOffsetX = dx
                 }
@@ -311,9 +330,9 @@ struct ReviewTabView: View {
                 guard !isDismissingCard else { return }
                 let predicted = value.predictedEndTranslation.width
                 if dragOffsetX > 95 || (dragOffsetX > 45 && predicted > 180) {
-                    commitSwipe(session: session, isReviewed: true)
+                    commitSwipe(sessionId: sessionId, isReviewed: true)
                 } else if dragOffsetX < -95 || (dragOffsetX < -45 && predicted < -180) {
-                    commitSwipe(session: session, isReviewed: false)
+                    commitSwipe(sessionId: sessionId, isReviewed: false)
                 } else {
                     withAnimation(reduceMotion ? .easeInOut(duration: 0.15) : .spring(response: 0.3, dampingFraction: 0.8)) {
                         dragOffsetX = 0
@@ -322,7 +341,8 @@ struct ReviewTabView: View {
             }
     }
 
-    private func commitSwipe(session: LocalStudySession, isReviewed: Bool) {
+    private func commitSwipe(sessionId: String, isReviewed: Bool) {
+        guard !isDismissingCard else { return }
         isDismissingCard = true
         let feedback = UINotificationFeedbackGenerator()
         feedback.notificationOccurred(isReviewed ? .success : .warning)
@@ -333,15 +353,16 @@ struct ReviewTabView: View {
         }
 
         Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(220))
+            try? await Task.sleep(for: .milliseconds(reduceMotion ? 150 : 220))
             if isReviewed {
-                deferredOrderIds.removeAll { $0 == session.id }
-                coordinator.markSessionReviewed(session)
-                undoStack.append(ReviewUndoEntry(sessionId: session.id, wasReviewed: true))
+                deferredOrderIds.removeAll { $0 == sessionId }
+                if let snapshot = coordinator.markSessionReviewed(id: sessionId) {
+                    undoStack.append(.reviewed(snapshot))
+                }
             } else {
-                deferredOrderIds.removeAll { $0 == session.id }
-                deferredOrderIds.append(session.id)
-                undoStack.append(ReviewUndoEntry(sessionId: session.id, wasReviewed: false))
+                deferredOrderIds.removeAll { $0 == sessionId }
+                deferredOrderIds.append(sessionId)
+                undoStack.append(.deferred(sessionId: sessionId))
             }
             dragOffsetX = 0
             isImmersiveReading = false
@@ -350,18 +371,22 @@ struct ReviewTabView: View {
     }
 
     private func performUndo() {
-        guard let last = undoStack.popLast() else { return }
-        if last.wasReviewed {
-            if let target = allSessions.first(where: { $0.id == last.sessionId }) {
-                coordinator.resetSessionReview(target, decrementCount: true)
+        guard let last = undoStack.last else { return }
+        switch last {
+        case .reviewed(let snapshot):
+            if coordinator.restoreSessionReview(snapshot) {
+                undoStack.removeLast()
+                deferredOrderIds.removeAll { $0 == snapshot.sessionId }
             }
+        case .deferred(let sessionId):
+            undoStack.removeLast()
+            deferredOrderIds.removeAll { $0 == sessionId }
         }
-        deferredOrderIds.removeAll { $0 == last.sessionId }
     }
 
-    private var reviewedListArea: some View {
+    private func reviewedListArea(reviewed: [LocalStudySession]) -> some View {
         ScrollView {
-            if reviewedSessions.isEmpty {
+            if reviewed.isEmpty {
                 emptyStateCard(
                     icon: "tray",
                     title: "还没有已复习的卡片",
@@ -370,7 +395,7 @@ struct ReviewTabView: View {
                 .padding(.top, 40)
             } else {
                 LazyVStack(spacing: 10) {
-                    ForEach(reviewedSessions, id: \.id) { session in
+                    ForEach(reviewed, id: \.id) { session in
                         reviewedRow(session)
                     }
                 }
@@ -411,7 +436,7 @@ struct ReviewTabView: View {
                 Spacer(minLength: 8)
                 Button("放回重刷") {
                     deferredOrderIds.removeAll { $0 == session.id }
-                    coordinator.resetSessionReview(session, decrementCount: false)
+                    coordinator.resetSessionReview(session)
                 }
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(accent)
@@ -462,44 +487,5 @@ struct ReviewTabView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(24)
         .monolithGlassCard(cornerRadius: 32)
-    }
-}
-
-private struct ReviewedReaderSheet: View {
-    let session: LocalStudySession
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.colorScheme) private var colorScheme
-    @State private var showRaw = false
-
-    var body: some View {
-        NavigationStack {
-            ZStack {
-                MonolithCanvasBackground()
-                if showRaw {
-                    ScrollView {
-                        Text(session.note ?? "")
-                            .font(.body)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(18)
-                    }
-                } else if let html = session.reviewHtml {
-                    ReviewHtmlWebView(html: html, colorScheme: colorScheme)
-                }
-            }
-            .navigationTitle(session.reviewDisplayTitle)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("关闭") { dismiss() }
-                }
-                if let note = session.note, !note.isEmpty {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button(showRaw ? "图文" : "原文") {
-                            showRaw.toggle()
-                        }
-                    }
-                }
-            }
-        }
     }
 }

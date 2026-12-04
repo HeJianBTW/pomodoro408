@@ -1,5 +1,9 @@
 server:
   port: ${PORT:8080}
+  compression:
+    enabled: true
+    min-response-size: 2KB
+    mime-types: application/json,text/html,text/plain,text/css,application/javascript
 
 spring:
   application:

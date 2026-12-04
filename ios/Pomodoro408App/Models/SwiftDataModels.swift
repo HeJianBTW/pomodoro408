@@ -68,41 +68,52 @@ final class LocalStudySession {
         set { reviewStatusRaw = newValue?.rawValue }
     }
 
+    /// Zero-allocation check for non-empty review HTML (avoids copying 25KB strings on filter passes).
     var hasReviewCard: Bool {
-        guard let html = reviewHtml else { return false }
-        return !html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        guard let html = reviewHtml, !html.isEmpty else { return false }
+        return html.contains { !$0.isWhitespace && !$0.isNewline }
     }
 
-    /// Extracts the clean <h1> (or <title>) heading from reviewHtml for list display.
+    /// Extracts the clean <h1> (or <title>) heading from the head of reviewHtml using pre-compiled regexes.
     var reviewDisplayTitle: String {
         guard let html = reviewHtml, !html.isEmpty else {
             return CustomTaskResolver.displayName(topicTag: topicTag, subject: subject)
         }
-        if let h1 = Self.extractHtmlTagText(tag: "h1", from: html), !h1.isEmpty {
+        let head = String(html.prefix(4096))
+        if let h1 = Self.extractHtmlTagText(regex: Self.h1Regex, from: head), !h1.isEmpty {
             return h1
         }
-        if let title = Self.extractHtmlTagText(tag: "title", from: html), !title.isEmpty {
+        if let title = Self.extractHtmlTagText(regex: Self.titleRegex, from: head), !title.isEmpty {
             return title
         }
         return CustomTaskResolver.displayName(topicTag: topicTag, subject: subject)
     }
 
-    private static func extractHtmlTagText(tag: String, from html: String) -> String? {
-        let pattern = "<\(tag)[^>]*>([\\s\\S]*?)</\(tag)>"
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
+    private static let h1Regex = try? NSRegularExpression(pattern: "<h1[^>]*>([\\s\\S]*?)</h1>", options: [.caseInsensitive])
+    private static let titleRegex = try? NSRegularExpression(pattern: "<title[^>]*>([\\s\\S]*?)</title>", options: [.caseInsensitive])
+    private static let htmlTagRegex = try? NSRegularExpression(pattern: "<[^>]+>")
+    private static let whitespaceRegex = try? NSRegularExpression(pattern: "\\s+")
+
+    private static func extractHtmlTagText(regex: NSRegularExpression?, from html: String) -> String? {
+        guard let regex,
               let match = regex.firstMatch(in: html, range: NSRange(html.startIndex..., in: html)),
               let range = Range(match.range(at: 1), in: html) else {
             return nil
         }
-        let inner = String(html[range])
-        let stripped = inner.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+        var text = String(html[range])
+        if let htmlTagRegex {
+            text = htmlTagRegex.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: "")
+        }
+        text = text
             .replacingOccurrences(of: "&nbsp;", with: " ")
             .replacingOccurrences(of: "&amp;", with: "&")
             .replacingOccurrences(of: "&lt;", with: "<")
             .replacingOccurrences(of: "&gt;", with: ">")
-            .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return stripped.isEmpty ? nil : stripped
+        if let whitespaceRegex {
+            text = whitespaceRegex.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: " ")
+        }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
     }
 
     func toDTO() -> StudySessionDTO {

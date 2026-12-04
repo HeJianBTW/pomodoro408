@@ -80,18 +80,21 @@ private struct MonolithGlassCardModifier: ViewModifier {
     }
 }
 
-private struct MonolithGlassCapsuleModifier: ViewModifier {
+private struct MonolithGlassShapeModifier<S: InsettableShape>: ViewModifier {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    let shape: S
     let interactive: Bool
+    let shadowRadius: CGFloat
+    let shadowY: CGFloat
 
     func body(content: Content) -> some View {
         #if compiler(>=6.2)
         if #available(iOS 26.0, *), !reduceTransparency {
             if interactive {
-                content.glassEffect(.regular.interactive(), in: .capsule)
+                content.glassEffect(.regular.interactive(), in: shape)
             } else {
-                content.glassEffect(.regular, in: .capsule)
+                content.glassEffect(.regular, in: shape)
             }
         } else {
             fallback(content)
@@ -109,76 +112,14 @@ private struct MonolithGlassCapsuleModifier: ViewModifier {
             ? Color(uiColor: .opaqueSeparator)
             : (colorScheme == .dark ? Color.white.opacity(0.22) : Color.white.opacity(0.85))
         return content
-            .background(fill, in: Capsule())
-            .overlay(Capsule().strokeBorder(border, lineWidth: 1))
+            .background(fill, in: shape)
+            .overlay(shape.strokeBorder(border, lineWidth: 1))
             .shadow(
                 color: colorScheme == .dark ? Color.black.opacity(0.28) : Color.black.opacity(0.05),
-                radius: 10,
+                radius: shadowRadius,
                 x: 0,
-                y: 4
+                y: shadowY
             )
-    }
-}
-
-private struct MonolithGlassCircleModifier: ViewModifier {
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    let interactive: Bool
-
-    func body(content: Content) -> some View {
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, *), !reduceTransparency {
-            if interactive {
-                content.glassEffect(.regular.interactive(), in: .circle)
-            } else {
-                content.glassEffect(.regular, in: .circle)
-            }
-        } else {
-            fallback(content)
-        }
-        #else
-        fallback(content)
-        #endif
-    }
-
-    private func fallback(_ content: Content) -> some View {
-        let fill = reduceTransparency
-            ? AnyShapeStyle(Color(uiColor: .secondarySystemGroupedBackground))
-            : AnyShapeStyle(.ultraThinMaterial)
-        let border = reduceTransparency
-            ? Color(uiColor: .opaqueSeparator)
-            : (colorScheme == .dark ? Color.white.opacity(0.22) : Color.white.opacity(0.85))
-        return content
-            .background(fill, in: Circle())
-            .overlay(Circle().strokeBorder(border, lineWidth: 1))
-            .shadow(
-                color: colorScheme == .dark ? Color.black.opacity(0.28) : Color.black.opacity(0.05),
-                radius: 8,
-                x: 0,
-                y: 3
-            )
-    }
-}
-
-struct MonolithGlassGroup<Content: View>: View {
-    private let spacing: CGFloat
-    private let content: Content
-
-    init(spacing: CGFloat = 12, @ViewBuilder content: () -> Content) {
-        self.spacing = spacing
-        self.content = content()
-    }
-
-    var body: some View {
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, *) {
-            GlassEffectContainer(spacing: spacing) { content }
-        } else {
-            content
-        }
-        #else
-        content
-        #endif
     }
 }
 
@@ -204,11 +145,11 @@ extension View {
     }
 
     func monolithGlassCapsule(interactive: Bool = false) -> some View {
-        modifier(MonolithGlassCapsuleModifier(interactive: interactive))
+        modifier(MonolithGlassShapeModifier(shape: Capsule(), interactive: interactive, shadowRadius: 10, shadowY: 4))
     }
 
     func monolithGlassCircle(interactive: Bool = true) -> some View {
-        modifier(MonolithGlassCircleModifier(interactive: interactive))
+        modifier(MonolithGlassShapeModifier(shape: Circle(), interactive: interactive, shadowRadius: 8, shadowY: 3))
     }
 
     func monolithZoomSource<ID: Hashable>(id: ID, in namespace: Namespace.ID) -> some View {

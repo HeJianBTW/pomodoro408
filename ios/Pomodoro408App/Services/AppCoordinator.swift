@@ -17,6 +17,13 @@ enum AutoSyncBannerState: Equatable {
     case failed(String)
 }
 
+struct ReviewUndoSnapshot: Equatable {
+    let sessionId: String
+    let previousStatus: ReviewStatus?
+    let previousCount: Int
+    let previousLastReviewedAt: String?
+}
+
 @MainActor
 @Observable
 final class AppCoordinator {
@@ -25,17 +32,19 @@ final class AppCoordinator {
     var selectedSubject: Subject408
     var selectedTaskName: String
     var customTasks: [String]
-    var selectedTaskId: String?
     var activeTimer: ActiveTimerState?
     var activeTimerLoadFailed = false
     var lastStatusMessage: String?
     var isSyncing = false
     var autoSyncState: AutoSyncBannerState = .idle
+    private(set) var hasStoredToken: Bool
     private var syncPendingResync = false
+    private var lastCommittedServerURL: String
 
     let modelContext: ModelContext
     private let timerEngine = TimerEngine()
     private let transport: any SyncTransport
+    private let syncStore: SwiftDataSyncStore
     private let syncEngine: SyncEngine
     private let liveActivityManager = LiveActivityManager()
 
@@ -47,18 +56,23 @@ final class AppCoordinator {
     var serverBaseURLString: String {
         didSet {
             UserDefaults.standard.set(serverBaseURLString, forKey: Self.baseURLKey)
+            let normalized = Self.normalizeServerURL(serverBaseURLString)
+            if normalized != lastCommittedServerURL {
+                lastCommittedServerURL = normalized
+                syncStore.resetCursorForServerChange()
+            }
         }
     }
 
     var isCloudConfigured: Bool {
-        let trimmedURL = serverBaseURLString.trimmingCharacters(in: .whitespacesAndNewlines)
-        return !trimmedURL.isEmpty && !KeychainTokenStore.loadToken().isEmpty
+        !serverBaseURLString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && hasStoredToken
     }
 
     init(modelContext: ModelContext, transport: any SyncTransport = URLSessionSyncTransport()) {
         self.modelContext = modelContext
         self.transport = transport
         let store = SwiftDataSyncStore(modelContext: modelContext)
+        self.syncStore = store
         self.syncEngine = SyncEngine(transport: transport, store: store)
 
         let savedTasks = UserDefaults.standard.stringArray(forKey: Self.customTasksKey) ?? []
@@ -75,9 +89,28 @@ final class AppCoordinator {
         let savedSubject = UserDefaults.standard.string(forKey: Self.lastSubjectKey)
             .flatMap(Subject408.init(rawValue:)) ?? CustomTaskResolver.inferSubject(for: resolvedTaskName)
         self.selectedSubject = savedSubject
-        self.serverBaseURLString = UserDefaults.standard.string(forKey: Self.baseURLKey) ?? ""
+
+        let savedBaseURL = UserDefaults.standard.string(forKey: Self.baseURLKey) ?? ""
+        self.serverBaseURLString = savedBaseURL
+        self.lastCommittedServerURL = Self.normalizeServerURL(savedBaseURL)
+        self.hasStoredToken = !KeychainTokenStore.loadToken().isEmpty
 
         loadAndReconcileActiveTimer()
+    }
+
+    @discardableResult
+    func saveToken(_ token: String) -> Bool {
+        let ok = KeychainTokenStore.saveToken(token)
+        if ok {
+            hasStoredToken = !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        return ok
+    }
+
+    private static func normalizeServerURL(_ raw: String) -> String {
+        raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            .lowercased()
     }
 
     func selectTask(_ name: String) {
@@ -122,17 +155,6 @@ final class AppCoordinator {
 
     private func persistCustomTasks() {
         UserDefaults.standard.set(customTasks, forKey: Self.customTasksKey)
-    }
-
-    func updateSelectedSubject(_ subject: Subject408) {
-        selectedSubject = subject
-        UserDefaults.standard.set(subject.rawValue, forKey: Self.lastSubjectKey)
-    }
-
-    func startQuickFocus(for task: LocalStudyTask) {
-        selectedTab = .timer
-        selectTask(task.title)
-        startStopwatch(taskName: task.title)
     }
 
     func loadAndReconcileActiveTimer() {
@@ -280,11 +302,6 @@ final class AppCoordinator {
         return timerEngine.elapsedSeconds(for: activeTimer, at: now)
     }
 
-    func remainingSeconds(at now: Date) -> Int? {
-        guard let activeTimer else { return nil }
-        return timerEngine.remainingSeconds(for: activeTimer, at: now)
-    }
-
     func testConnection(baseURLString: String, token: String) async -> String {
         guard let url = URL(string: baseURLString.trimmingCharacters(in: .whitespacesAndNewlines)),
               url.scheme == "http" || url.scheme == "https" else {
@@ -304,14 +321,6 @@ final class AppCoordinator {
     }
 
     func syncNow(silent: Bool = false) async {
-        let trimmedURL = serverBaseURLString.trimmingCharacters(in: .whitespacesAndNewlines)
-        let token = KeychainTokenStore.loadToken()
-        guard let url = URL(string: trimmedURL), !token.isEmpty else {
-            if !silent {
-                lastStatusMessage = "请先在设置中配置服务器地址与 API Token"
-            }
-            return
-        }
         if isSyncing {
             syncPendingResync = true
             return
@@ -325,6 +334,18 @@ final class AppCoordinator {
         var currentSilent = silent
         while true {
             syncPendingResync = false
+            // Re-read current server URL & token on each round so mid-flight settings changes take effect immediately.
+            let trimmedURL = serverBaseURLString.trimmingCharacters(in: .whitespacesAndNewlines)
+            let token = KeychainTokenStore.loadToken()
+            hasStoredToken = !token.isEmpty
+            guard let url = URL(string: trimmedURL), !token.isEmpty else {
+                autoSyncState = .idle
+                if !currentSilent {
+                    lastStatusMessage = "请先在设置中配置服务器地址与 API Token"
+                }
+                return
+            }
+
             do {
                 let outcome = try await syncEngine.syncNow(baseURL: url, token: token)
                 switch outcome {
@@ -459,8 +480,23 @@ final class AppCoordinator {
         liveActivityManager.endAll(for: sid)
     }
 
-    func markSessionReviewed(_ session: LocalStudySession) {
+    /// Re-fetches the session by ID to avoid committing against stale or deleted references after swipe animations.
+    @discardableResult
+    func markSessionReviewed(id sessionId: String) -> ReviewUndoSnapshot? {
         do {
+            let desc = FetchDescriptor<LocalStudySession>(
+                predicate: #Predicate { $0.id == sessionId && $0.deletedAt == nil }
+            )
+            guard let session = try modelContext.fetch(desc).first,
+                  session.reviewStatus != .REVIEWED else {
+                return nil
+            }
+            let snapshot = ReviewUndoSnapshot(
+                sessionId: session.id,
+                previousStatus: session.reviewStatus,
+                previousCount: session.reviewCount,
+                previousLastReviewedAt: session.lastReviewedAt
+            )
             let now = try UtcTimestamp.format(Date())
             session.reviewStatus = .REVIEWED
             session.reviewCount += 1
@@ -470,22 +506,54 @@ final class AppCoordinator {
             session.syncState = .PENDING
             try modelContext.save()
             triggerAutoSync()
+            return snapshot
         } catch {
             modelContext.rollback()
             lastStatusMessage = "保存复习状态失败：\(error.localizedDescription)"
+            return nil
         }
     }
 
-    func resetSessionReview(_ session: LocalStudySession, decrementCount: Bool = false) {
+    @discardableResult
+    func restoreSessionReview(_ snapshot: ReviewUndoSnapshot) -> Bool {
+        let sid = snapshot.sessionId
         do {
+            let desc = FetchDescriptor<LocalStudySession>(
+                predicate: #Predicate { $0.id == sid && $0.deletedAt == nil }
+            )
+            guard let session = try modelContext.fetch(desc).first else { return false }
             let now = try UtcTimestamp.format(Date())
-            session.reviewStatus = .PENDING
-            if decrementCount {
-                session.reviewCount = max(0, session.reviewCount - 1)
-            }
+            session.reviewStatus = snapshot.previousStatus ?? .PENDING
+            session.reviewCount = max(0, snapshot.previousCount)
+            session.lastReviewedAt = snapshot.previousLastReviewedAt
             session.updatedAt = now
             session.localRevision += 1
             session.syncState = .PENDING
+            try modelContext.save()
+            triggerAutoSync()
+            return true
+        } catch {
+            modelContext.rollback()
+            lastStatusMessage = "撤回复习状态失败：\(error.localizedDescription)"
+            return false
+        }
+    }
+
+    func resetSessionReview(_ session: LocalStudySession) {
+        resetAllReviewedSessions([session])
+    }
+
+    /// Resets one or many sessions back to PENDING in a single atomic SwiftData save + single sync trigger.
+    func resetAllReviewedSessions(_ sessions: [LocalStudySession]) {
+        guard !sessions.isEmpty else { return }
+        do {
+            let now = try UtcTimestamp.format(Date())
+            for session in sessions where session.deletedAt == nil {
+                session.reviewStatus = .PENDING
+                session.updatedAt = now
+                session.localRevision += 1
+                session.syncState = .PENDING
+            }
             try modelContext.save()
             triggerAutoSync()
         } catch {

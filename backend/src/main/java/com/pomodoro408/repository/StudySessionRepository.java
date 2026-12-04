@@ -1,5 +1,6 @@
 package com.pomodoro408.repository;
 
+import com.pomodoro408.domain.McpSessionView;
 import com.pomodoro408.domain.ReviewStatus;
 import com.pomodoro408.domain.SessionMode;
 import com.pomodoro408.domain.SessionSource;
@@ -17,6 +18,8 @@ import org.springframework.stereotype.Repository;
 
 @Repository
 public class StudySessionRepository {
+
+    public record SessionStatRow(Subject subject, SessionStatus status, int actualSeconds, String startedAt) {}
 
     private final JdbcClient jdbcClient;
 
@@ -50,30 +53,52 @@ public class StudySessionRepository {
         sql.append(" ORDER BY started_at DESC, id ASC LIMIT :limit OFFSET :offset");
         params.put("limit", limit);
         params.put("offset", offset);
-        return applyParams(sql.toString(), params).query(this::mapRow).list();
+        return jdbcClient.sql(sql.toString()).params(params).query(this::mapRow).list();
+    }
+
+    public List<McpSessionView> findActiveFilteredSummaries(
+            Subject subject,
+            SessionStatus status,
+            String fromUtcInclusive,
+            String toUtcExclusive,
+            int limit,
+            int offset) {
+        StringBuilder sql = new StringBuilder("""
+                SELECT id, subject, topic_tag, task_id, mode, status,
+                       planned_minutes, actual_seconds, started_at, ended_at,
+                       interrupt_reason, note, source, created_at, updated_at, sync_seq, deleted_at,
+                       (review_html IS NOT NULL AND TRIM(review_html) <> '') AS has_review,
+                       COALESCE(LENGTH(CAST(review_html AS BLOB)), 0) AS review_html_bytes,
+                       review_status, review_count, last_reviewed_at
+                FROM study_sessions WHERE deleted_at IS NULL""");
+        Map<String, Object> params = buildFilterClause(sql, subject, status, fromUtcInclusive, toUtcExclusive);
+        sql.append(" ORDER BY started_at DESC, id ASC LIMIT :limit OFFSET :offset");
+        params.put("limit", limit);
+        params.put("offset", offset);
+        return jdbcClient.sql(sql.toString()).params(params).query(this::mapSummaryRow).list();
     }
 
     public long countActiveFiltered(
             Subject subject, SessionStatus status, String fromUtcInclusive, String toUtcExclusive) {
         StringBuilder sql = new StringBuilder("SELECT COUNT(1) FROM study_sessions WHERE deleted_at IS NULL");
         Map<String, Object> params = buildFilterClause(sql, subject, status, fromUtcInclusive, toUtcExclusive);
-        Long count = applyParams(sql.toString(), params).query(Long.class).single();
+        Long count = jdbcClient.sql(sql.toString()).params(params).query(Long.class).single();
         return count == null ? 0L : count;
     }
 
-    public List<StudySessionDto> findActiveInRange(String fromUtcInclusive, String toUtcExclusive) {
-        StringBuilder sql = new StringBuilder("SELECT * FROM study_sessions WHERE deleted_at IS NULL");
-        Map<String, Object> params = new HashMap<>();
-        if (fromUtcInclusive != null) {
-            sql.append(" AND started_at >= :fromUtc");
-            params.put("fromUtc", fromUtcInclusive);
-        }
-        if (toUtcExclusive != null) {
-            sql.append(" AND started_at < :toUtc");
-            params.put("toUtc", toUtcExclusive);
-        }
-        sql.append(" ORDER BY started_at ASC, id ASC");
-        return applyParams(sql.toString(), params).query(this::mapRow).list();
+    public List<SessionStatRow> findActiveStatsInRange(String fromUtcInclusive, String toUtcExclusive) {
+        StringBuilder sql = new StringBuilder(
+                "SELECT subject, status, actual_seconds, started_at FROM study_sessions WHERE deleted_at IS NULL");
+        Map<String, Object> params = buildFilterClause(sql, null, null, fromUtcInclusive, toUtcExclusive);
+        sql.append(" ORDER BY started_at ASC");
+        return jdbcClient.sql(sql.toString())
+                .params(params)
+                .query((rs, rowNum) -> new SessionStatRow(
+                        Subject.valueOf(rs.getString("subject")),
+                        SessionStatus.valueOf(rs.getString("status")),
+                        rs.getInt("actual_seconds"),
+                        rs.getString("started_at")))
+                .list();
     }
 
     public List<StudySessionDto> findBySyncSeqRange(long afterSeq, long upToSeq) {
@@ -99,27 +124,7 @@ public class StudySessionRepository {
                             :reviewHtml, :reviewStatus, :reviewCount, :lastReviewedAt
                         )
                         """)
-                .param("id", row.id())
-                .param("subject", row.subject().name())
-                .param("topicTag", row.topicTag())
-                .param("taskId", row.taskId())
-                .param("mode", row.mode().name())
-                .param("status", row.status().name())
-                .param("plannedMinutes", row.plannedMinutes())
-                .param("actualSeconds", row.actualSeconds())
-                .param("startedAt", row.startedAt())
-                .param("endedAt", row.endedAt())
-                .param("interruptReason", row.interruptReason())
-                .param("note", row.note())
-                .param("source", row.source().name())
-                .param("createdAt", row.createdAt())
-                .param("updatedAt", row.updatedAt())
-                .param("syncSeq", row.syncSeq())
-                .param("deletedAt", row.deletedAt())
-                .param("reviewHtml", row.reviewHtml())
-                .param("reviewStatus", row.reviewStatus() == null ? null : row.reviewStatus().name())
-                .param("reviewCount", row.reviewCount())
-                .param("lastReviewedAt", row.lastReviewedAt())
+                .params(toParams(row))
                 .update();
     }
 
@@ -148,28 +153,34 @@ public class StudySessionRepository {
                             last_reviewed_at = :lastReviewedAt
                         WHERE id = :id
                         """)
-                .param("id", row.id())
-                .param("subject", row.subject().name())
-                .param("topicTag", row.topicTag())
-                .param("taskId", row.taskId())
-                .param("mode", row.mode().name())
-                .param("status", row.status().name())
-                .param("plannedMinutes", row.plannedMinutes())
-                .param("actualSeconds", row.actualSeconds())
-                .param("startedAt", row.startedAt())
-                .param("endedAt", row.endedAt())
-                .param("interruptReason", row.interruptReason())
-                .param("note", row.note())
-                .param("source", row.source().name())
-                .param("createdAt", row.createdAt())
-                .param("updatedAt", row.updatedAt())
-                .param("syncSeq", row.syncSeq())
-                .param("deletedAt", row.deletedAt())
-                .param("reviewHtml", row.reviewHtml())
-                .param("reviewStatus", row.reviewStatus() == null ? null : row.reviewStatus().name())
-                .param("reviewCount", row.reviewCount())
-                .param("lastReviewedAt", row.lastReviewedAt())
+                .params(toParams(row))
                 .update();
+    }
+
+    private Map<String, Object> toParams(StudySessionDto row) {
+        Map<String, Object> params = new HashMap<>(24);
+        params.put("id", row.id());
+        params.put("subject", row.subject().name());
+        params.put("topicTag", row.topicTag());
+        params.put("taskId", row.taskId());
+        params.put("mode", row.mode().name());
+        params.put("status", row.status().name());
+        params.put("plannedMinutes", row.plannedMinutes());
+        params.put("actualSeconds", row.actualSeconds());
+        params.put("startedAt", row.startedAt());
+        params.put("endedAt", row.endedAt());
+        params.put("interruptReason", row.interruptReason());
+        params.put("note", row.note());
+        params.put("source", row.source().name());
+        params.put("createdAt", row.createdAt());
+        params.put("updatedAt", row.updatedAt());
+        params.put("syncSeq", row.syncSeq());
+        params.put("deletedAt", row.deletedAt());
+        params.put("reviewHtml", row.reviewHtml());
+        params.put("reviewStatus", row.reviewStatus() == null ? null : row.reviewStatus().name());
+        params.put("reviewCount", row.reviewCount());
+        params.put("lastReviewedAt", row.lastReviewedAt());
+        return params;
     }
 
     private Map<String, Object> buildFilterClause(
@@ -198,14 +209,6 @@ public class StudySessionRepository {
         return params;
     }
 
-    private JdbcClient.StatementSpec applyParams(String sql, Map<String, Object> params) {
-        JdbcClient.StatementSpec spec = jdbcClient.sql(sql);
-        for (Map.Entry<String, Object> entry : params.entrySet()) {
-            spec = spec.param(entry.getKey(), entry.getValue());
-        }
-        return spec;
-    }
-
     private StudySessionDto mapRow(ResultSet rs, int rowNum) throws SQLException {
         String reviewStatusRaw = rs.getString("review_status");
         return new StudySessionDto(
@@ -227,6 +230,33 @@ public class StudySessionRepository {
                 rs.getLong("sync_seq"),
                 rs.getString("deleted_at"),
                 rs.getString("review_html"),
+                reviewStatusRaw == null ? null : ReviewStatus.valueOf(reviewStatusRaw),
+                rs.getInt("review_count"),
+                rs.getString("last_reviewed_at"));
+    }
+
+    private McpSessionView mapSummaryRow(ResultSet rs, int rowNum) throws SQLException {
+        String reviewStatusRaw = rs.getString("review_status");
+        return new McpSessionView(
+                rs.getString("id"),
+                Subject.valueOf(rs.getString("subject")),
+                rs.getString("topic_tag"),
+                rs.getString("task_id"),
+                SessionMode.valueOf(rs.getString("mode")),
+                SessionStatus.valueOf(rs.getString("status")),
+                rs.getInt("planned_minutes"),
+                rs.getInt("actual_seconds"),
+                rs.getString("started_at"),
+                rs.getString("ended_at"),
+                rs.getString("interrupt_reason"),
+                rs.getString("note"),
+                SessionSource.valueOf(rs.getString("source")),
+                rs.getString("created_at"),
+                rs.getString("updated_at"),
+                rs.getLong("sync_seq"),
+                rs.getString("deleted_at"),
+                rs.getInt("has_review") != 0,
+                rs.getInt("review_html_bytes"),
                 reviewStatusRaw == null ? null : ReviewStatus.valueOf(reviewStatusRaw),
                 rs.getInt("review_count"),
                 rs.getString("last_reviewed_at"));

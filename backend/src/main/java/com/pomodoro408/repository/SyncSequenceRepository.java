@@ -13,8 +13,9 @@ public class SyncSequenceRepository {
     }
 
     public long nextSeq() {
-        jdbcClient.sql("UPDATE sync_sequence SET current_seq = current_seq + 1 WHERE id = 1").update();
-        return currentSeq();
+        return jdbcClient.sql("UPDATE sync_sequence SET current_seq = current_seq + 1 WHERE id = 1 RETURNING current_seq")
+                .query(Long.class)
+                .single();
     }
 
     public long currentSeq() {
