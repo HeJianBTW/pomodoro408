@@ -186,10 +186,10 @@ public enum KnowledgeMap408 {
             var hasLearned = false
 
             for s in subjectSessions {
-                let haystack = [s.topicTag, s.note, s.reviewHtml]
-                    .compactMap { $0 }
-                    .joined(separator: "\n")
-                    .lowercased()
+                // Fast O(1)-bounded match: scan topicTag + first 300 chars of note + <h1> title only (never scan full 20KB HTML!)
+                let noteHead = s.note.map { String($0.prefix(300)) } ?? ""
+                let htmlHead = s.reviewHtml.map { String($0.prefix(400)) } ?? ""
+                let haystack = "\(s.topicTag ?? "")\n\(noteHead)\n\(htmlHead)".lowercased()
                 let isMatch = node.keywords.contains { haystack.contains($0.lowercased()) }
                 if isMatch {
                     matchedIds.append(s.id)

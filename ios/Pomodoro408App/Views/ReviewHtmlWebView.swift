@@ -5,53 +5,48 @@ import WebKit
 struct ReviewHtmlWebView: UIViewRepresentable {
     let html: String
     let colorScheme: ColorScheme
-    @Binding var dynamicHeight: CGFloat
-
-    init(html: String, colorScheme: ColorScheme, dynamicHeight: Binding<CGFloat>? = nil) {
-        self.html = html
-        self.colorScheme = colorScheme
-        self._dynamicHeight = dynamicHeight ?? .constant(0)
-    }
-
-    private var usesDynamicHeight: Bool {
-        dynamicHeight > 0 || true
-    }
+    var onScrollImmersionChanged: ((Bool) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(heightBinding: $dynamicHeight)
+        Coordinator(onScrollImmersionChanged: onScrollImmersionChanged)
     }
 
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.allowsInlineMediaPlayback = true
-        config.userContentController.add(context.coordinator, name: "heightChanged")
-
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
-        webView.isOpaque = false
-        webView.backgroundColor = .clear
-        webView.scrollView.backgroundColor = .clear
-        webView.scrollView.isScrollEnabled = false
-        webView.scrollView.bounces = false
+        webView.scrollView.delegate = context.coordinator
+        webView.isOpaque = true
+        let bgColor = colorScheme == .dark
+            ? UIColor(red: 27.0 / 255.0, green: 28.0 / 255.0, blue: 32.0 / 255.0, alpha: 1)
+            : UIColor.secondarySystemGroupedBackground
+        webView.backgroundColor = bgColor
+        webView.scrollView.backgroundColor = bgColor
         webView.scrollView.showsHorizontalScrollIndicator = false
-        webView.scrollView.showsVerticalScrollIndicator = false
+        webView.scrollView.alwaysBounceHorizontal = false
         webView.scrollView.contentInsetAdjustmentBehavior = .never
         return webView
     }
 
     func updateUIView(_ webView: WKWebView, context: Context) {
+        context.coordinator.onScrollImmersionChanged = onScrollImmersionChanged
+        let bgColor = colorScheme == .dark
+            ? UIColor(red: 27.0 / 255.0, green: 28.0 / 255.0, blue: 32.0 / 255.0, alpha: 1)
+            : UIColor.secondarySystemGroupedBackground
+        webView.backgroundColor = bgColor
+        webView.scrollView.backgroundColor = bgColor
+
         let key = "\(colorScheme == .dark ? "dark" : "light")::\(html.hashValue)::\(html.count)"
         guard context.coordinator.lastLoadedKey != key else { return }
         context.coordinator.lastLoadedKey = key
+        context.coordinator.resetScrollTracking()
         webView.loadHTMLString(Self.prepareHtml(html, colorScheme: colorScheme), baseURL: nil)
-    }
-
-    static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
-        uiView.configuration.userContentController.removeScriptMessageHandler(forName: "heightChanged")
     }
 
     private static func prepareHtml(_ rawHtml: String, colorScheme: ColorScheme) -> String {
         let isDark = colorScheme == .dark
+        let bgHex = isDark ? "#1b1c20" : "#f6f7f9"
         let themeVars = isDark
             ? """
               color-scheme: dark;
@@ -66,17 +61,17 @@ struct ReviewHtmlWebView: UIViewRepresentable {
               color-scheme: light;
               --foreground: #16181d;
               --muted-foreground: #5a6270;
-              --card: #f6f7f9;
+              --card: #ffffff;
               --secondary: #eef0f4;
               --border: rgba(22, 24, 29, 0.09);
               --radius: 16px;
               """
 
-        let injected = """
+        let overrideCss = """
         <style id="pomodoro408-theme">
         :root { \(themeVars) }
         html, body {
-          background: transparent !important;
+          background: \(bgHex) !important;
           margin: 0 !important;
           padding: 0 !important;
           max-width: 100% !important;
@@ -85,9 +80,9 @@ struct ReviewHtmlWebView: UIViewRepresentable {
           -webkit-text-size-adjust: 100%;
         }
         main {
-          padding: 16px 14px 36px !important;
+          padding: 16px 14px 104px !important;
           max-width: 100% !important;
-          zoom: 1.1;
+          zoom: 1.08;
         }
         .fig {
           background: transparent !important;
@@ -97,73 +92,53 @@ struct ReviewHtmlWebView: UIViewRepresentable {
         }
         svg { max-width: 100% !important; height: auto !important; }
         </style>
-        <script>
-        (function() {
-          function postHeight() {
-            var h = Math.ceil(Math.max(
-              document.body ? document.body.scrollHeight : 0,
-              document.documentElement ? document.documentElement.scrollHeight : 0
-            ) * 1.1);
-            if (h > 100 && window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.heightChanged) {
-              window.webkit.messageHandlers.heightChanged.postMessage(h);
-            }
-          }
-          window.addEventListener('load', postHeight);
-          document.addEventListener('toggle', function() { setTimeout(postHeight, 30); }, true);
-          if (window.ResizeObserver) {
-            new ResizeObserver(postHeight).observe(document.documentElement);
-          }
-          setTimeout(postHeight, 80);
-          setTimeout(postHeight, 300);
-        })();
-        </script>
         """
 
         if let range = rawHtml.range(of: "</head>", options: .caseInsensitive) {
             var copy = rawHtml
-            copy.insert(contentsOf: injected, at: range.lowerBound)
+            copy.insert(contentsOf: overrideCss, at: range.lowerBound)
             return copy
         }
-        return "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"UTF-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\(injected)</head><body>\(rawHtml)</body></html>"
+        return "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"UTF-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\(overrideCss)</head><body>\(rawHtml)</body></html>"
     }
 
-    final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+    final class Coordinator: NSObject, WKNavigationDelegate, UIScrollViewDelegate {
         var lastLoadedKey: String?
-        private let heightBinding: Binding<CGFloat>
+        var onScrollImmersionChanged: ((Bool) -> Void)?
+        private var lastOffsetY: CGFloat = 0
+        private var isImmersive = false
 
-        init(heightBinding: Binding<CGFloat>) {
-            self.heightBinding = heightBinding
+        init(onScrollImmersionChanged: ((Bool) -> Void)?) {
+            self.onScrollImmersionChanged = onScrollImmersionChanged
         }
 
-        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-            guard message.name == "heightChanged" else { return }
-            let reported: CGFloat
-            if let num = message.body as? CGFloat {
-                reported = num
-            } else if let num = message.body as? Double {
-                reported = CGFloat(num)
-            } else if let num = message.body as? Int {
-                reported = CGFloat(num)
-            } else {
+        func resetScrollTracking() {
+            lastOffsetY = 0
+            if isImmersive {
+                isImmersive = false
+                onScrollImmersionChanged?(false)
+            }
+        }
+
+        func scrollViewDidScroll(_ scrollView: UIScrollView) {
+            let y = scrollView.contentOffset.y
+            let delta = y - lastOffsetY
+            lastOffsetY = y
+
+            if y <= 16 {
+                if isImmersive {
+                    isImmersive = false
+                    onScrollImmersionChanged?(false)
+                }
                 return
             }
-            let clamped = max(320, reported)
-            if abs(heightBinding.wrappedValue - clamped) > 4 {
-                DispatchQueue.main.async {
-                    self.heightBinding.wrappedValue = clamped
-                }
-            }
-        }
 
-        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            webView.evaluateJavaScript("Math.ceil(document.documentElement.scrollHeight * 1.1)") { [weak self] result, _ in
-                guard let self, let num = result as? Double, num > 100 else { return }
-                let clamped = CGFloat(num)
-                if abs(self.heightBinding.wrappedValue - clamped) > 4 {
-                    DispatchQueue.main.async {
-                        self.heightBinding.wrappedValue = clamped
-                    }
-                }
+            if delta > 8, y > 36, !isImmersive {
+                isImmersive = true
+                onScrollImmersionChanged?(true)
+            } else if delta < -12, isImmersive {
+                isImmersive = false
+                onScrollImmersionChanged?(false)
             }
         }
 

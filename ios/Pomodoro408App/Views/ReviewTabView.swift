@@ -35,7 +35,6 @@ struct ReviewTabView: View {
     @State private var undoStack: [ReviewUndoEntry] = []
     @State private var inspectingSession: LocalStudySession?
     @State private var isImmersiveReading = false
-    @State private var cardContentHeights: [String: CGFloat] = [:]
 
     private var reviewSessions: [LocalStudySession] {
         allSessions.filter { $0.hasReviewCard }
@@ -219,27 +218,30 @@ struct ReviewTabView: View {
         let leftProgress = isFront ? min(max((-dragOffsetX - 24) / 70, 0), 1) : 0
         let cardRadius: CGFloat = 32
 
+        let opaqueFill = colorScheme == .dark
+            ? MonolithPalette.graphiteCard
+            : Color(uiColor: .secondarySystemGroupedBackground)
+
         return ZStack(alignment: .top) {
             Group {
-                if let html = session.reviewHtml {
-                    let heightBinding = Binding<CGFloat>(
-                        get: { cardContentHeights[session.id] ?? 760 },
-                        set: { cardContentHeights[session.id] = $0 }
-                    )
-                    ScrollView(.vertical, showsIndicators: false) {
-                        ReviewHtmlWebView(html: html, colorScheme: colorScheme, dynamicHeight: heightBinding)
-                            .frame(height: heightBinding.wrappedValue)
-                            .padding(.bottom, 84)
+                if isFront, let html = session.reviewHtml {
+                    ReviewHtmlWebView(html: html, colorScheme: colorScheme) { immersive in
+                        if isImmersiveReading != immersive {
+                            isImmersiveReading = immersive
+                        }
                     }
-                    .modifier(ScrollImmersionObserver(isEnabled: isFront, isImmersive: $isImmersiveReading))
+                } else {
+                    // Back cards are lightweight opaque placeholders (0 WebView, 0 ghosting, 0 GPU bloat)
+                    opaqueFill
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(opaqueFill)
             .clipShape(RoundedRectangle(cornerRadius: cardRadius, style: .continuous))
-            .monolithGlassCard(cornerRadius: cardRadius)
             .overlay(
                 RoundedRectangle(cornerRadius: cardRadius, style: .continuous)
                     .strokeBorder(
-                        isFront ? accent.opacity(colorScheme == .dark ? 0.24 : 0.2) : Color.clear,
+                        isFront ? accent.opacity(colorScheme == .dark ? 0.24 : 0.2) : Color.primary.opacity(0.06),
                         lineWidth: 1
                     )
             )
@@ -468,7 +470,6 @@ private struct ReviewedReaderSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
     @State private var showRaw = false
-    @State private var contentHeight: CGFloat = 760
 
     var body: some View {
         NavigationStack {
@@ -482,11 +483,7 @@ private struct ReviewedReaderSheet: View {
                             .padding(18)
                     }
                 } else if let html = session.reviewHtml {
-                    ScrollView(.vertical, showsIndicators: false) {
-                        ReviewHtmlWebView(html: html, colorScheme: colorScheme, dynamicHeight: $contentHeight)
-                            .frame(height: contentHeight)
-                            .padding(.bottom, 32)
-                    }
+                    ReviewHtmlWebView(html: html, colorScheme: colorScheme)
                 }
             }
             .navigationTitle(session.reviewDisplayTitle)
@@ -503,30 +500,6 @@ private struct ReviewedReaderSheet: View {
                     }
                 }
             }
-        }
-    }
-}
-
-private struct ScrollImmersionObserver: ViewModifier {
-    let isEnabled: Bool
-    @Binding var isImmersive: Bool
-
-    func body(content: Content) -> some View {
-        if #available(iOS 18.0, *) {
-            content.onScrollGeometryChange(for: CGFloat.self) { geo in
-                geo.contentOffset.y
-            } action: { oldY, newY in
-                guard isEnabled else { return }
-                if newY <= 16 {
-                    if isImmersive { isImmersive = false }
-                } else if newY - oldY > 6, newY > 32, !isImmersive {
-                    isImmersive = true
-                } else if newY - oldY < -10, isImmersive {
-                    isImmersive = false
-                }
-            }
-        } else {
-            content
         }
     }
 }

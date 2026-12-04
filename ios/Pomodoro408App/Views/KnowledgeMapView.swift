@@ -30,17 +30,23 @@ struct KnowledgeMapView: View {
     @State private var dragDelta: CGSize = .zero
     @State private var zoomScale: CGFloat = 0.88
     @State private var pinchDelta: CGFloat = 1.0
-
-    private var sessionDTOs: [StudySessionDTO] {
-        allSessions.map { $0.toDTO() }
-    }
+    @State private var cachedProgressBySubject: [Subject408: [String: KnowledgeNodeProgress]] = [:]
 
     private var currentCatalog: KnowledgeSubjectCatalog {
         KnowledgeMap408.catalog(for: selectedSubject)
     }
 
     private var currentProgress: [String: KnowledgeNodeProgress] {
-        KnowledgeMap408.resolveProgress(for: selectedSubject, sessions: sessionDTOs)
+        cachedProgressBySubject[selectedSubject] ?? [:]
+    }
+
+    private func rebuildProgressCache() {
+        let dtos = allSessions.map { $0.toDTO() }
+        var map: [Subject408: [String: KnowledgeNodeProgress]] = [:]
+        for cat in KnowledgeMap408.catalogs {
+            map[cat.subject] = KnowledgeMap408.resolveProgress(for: cat.subject, sessions: dtos)
+        }
+        cachedProgressBySubject = map
     }
 
     var body: some View {
@@ -53,6 +59,8 @@ struct KnowledgeMapView: View {
                 starMapScrollView
             }
         }
+        .onAppear { rebuildProgressCache() }
+        .onChange(of: allSessions.count) { _, _ in rebuildProgressCache() }
         .sheet(item: $inspectingSession) { session in
             NodeReviewSheet(session: session)
         }
@@ -65,7 +73,7 @@ struct KnowledgeMapView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
                     ForEach(KnowledgeMap408.catalogs) { cat in
-                        let prog = KnowledgeMap408.resolveProgress(for: cat.subject, sessions: sessionDTOs)
+                        let prog = cachedProgressBySubject[cat.subject] ?? [:]
                         let done = prog.values.filter { $0.state == .reviewed }.count
                         let total = cat.allNodes.count
                         let isSelected = selectedSubject == cat.subject
@@ -655,18 +663,13 @@ private struct NodeReviewSheet: View {
     let session: LocalStudySession
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
-    @State private var contentHeight: CGFloat = 760
 
     var body: some View {
         NavigationStack {
             ZStack {
                 MonolithCanvasBackground()
                 if let html = session.reviewHtml {
-                    ScrollView(.vertical, showsIndicators: false) {
-                        ReviewHtmlWebView(html: html, colorScheme: colorScheme, dynamicHeight: $contentHeight)
-                            .frame(height: contentHeight)
-                            .padding(.bottom, 32)
-                    }
+                    ReviewHtmlWebView(html: html, colorScheme: colorScheme)
                 }
             }
             .navigationTitle(session.reviewDisplayTitle)

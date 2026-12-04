@@ -109,12 +109,6 @@ private struct RootTabView: View {
     @Environment(AppCoordinator.self) private var coordinator
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
-    @Query(filter: #Predicate<LocalStudySession> { $0.deletedAt == nil })
-    private var activeSessions: [LocalStudySession]
-
-    private var pendingReviewCount: Int {
-        activeSessions.filter { $0.hasReviewCard && $0.reviewStatus != .REVIEWED }.count
-    }
 
     var body: some View {
         @Bindable var bindableCoordinator = coordinator
