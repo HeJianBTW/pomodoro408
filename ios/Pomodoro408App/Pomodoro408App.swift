@@ -1,3 +1,4 @@
+import Pomodoro408Core
 import SwiftData
 import SwiftUI
 
@@ -17,11 +18,77 @@ struct Pomodoro408App: App {
         do {
             let modelContainer = try ModelContainer(for: schema, configurations: [config])
             self.container = modelContainer
-            _coordinator = State(initialValue: AppCoordinator(modelContext: modelContainer.mainContext))
+            let appCoordinator = AppCoordinator(modelContext: modelContainer.mainContext)
+            #if DEBUG
+            Self.applyDebugLaunchArguments(coordinator: appCoordinator, context: modelContainer.mainContext)
+            #endif
+            _coordinator = State(initialValue: appCoordinator)
         } catch {
             fatalError("Failed to initialize SwiftData ModelContainer: \(error)")
         }
     }
+
+    #if DEBUG
+    @MainActor
+    private static func applyDebugLaunchArguments(coordinator: AppCoordinator, context: ModelContext) {
+        let args = ProcessInfo.processInfo.arguments
+        if args.contains("-openReviewTab") {
+            coordinator.selectedTab = .review
+        }
+        if let dirIdx = args.firstIndex(of: "-seedReviewDir"), dirIdx + 1 < args.count {
+            let dir = args[dirIdx + 1]
+            let seeds: [(id: String, subject: Subject408, tag: String, seconds: Int, ago: TimeInterval, file: String, note: String)] = [
+                (
+                    "00000000-0000-4000-8000-000000000408", .OS, "操作系统 · 进程同步", 2520, 1200,
+                    "visual-recap-os-sync.html",
+                    "并行与并发、死锁四必要条件、信号量 empty=5 与奇偶分流。"
+                ),
+                (
+                    "00000000-0000-4000-8000-000000000409", .CN, "计网 · 物理层编码", 1800, 7200,
+                    "visual-recap-v3-demo.html",
+                    "#刷题 物理层编码共 5 种：不归零 NRZ、归零 RZ、曼彻斯特、差分曼彻斯特，已补全 NRZI。"
+                ),
+                (
+                    "00000000-0000-4000-8000-000000000410", .CN, "计网 · 体系结构", 2040, 86400,
+                    "visual-recap-cn-demo.html",
+                    "#刷题 阿帕网出现最早，N层向N+1层提供服务，OSI七层/五层/四层，服务垂直协议水平。"
+                )
+            ]
+            for item in seeds {
+                let fullPath = (dir as NSString).appendingPathComponent(item.file)
+                guard let html = try? String(contentsOfFile: fullPath, encoding: .utf8) else { continue }
+                let sid = item.id
+                let desc = FetchDescriptor<LocalStudySession>(predicate: #Predicate { $0.id == sid })
+                if let existing = try? context.fetch(desc).first {
+                    existing.reviewHtml = html
+                    existing.reviewStatus = .PENDING
+                } else if let end = try? UtcTimestamp.format(Date().addingTimeInterval(-item.ago)),
+                          let start = try? UtcTimestamp.format(Date().addingTimeInterval(-item.ago - Double(item.seconds))) {
+                    let dto = StudySessionDTO(
+                        id: sid,
+                        subject: item.subject,
+                        topicTag: item.tag,
+                        mode: .STOPWATCH,
+                        status: .COMPLETED,
+                        plannedMinutes: 0,
+                        actualSeconds: item.seconds,
+                        startedAt: start,
+                        endedAt: end,
+                        note: item.note,
+                        source: .IOS,
+                        createdAt: end,
+                        updatedAt: end,
+                        reviewHtml: html,
+                        reviewStatus: .PENDING,
+                        reviewCount: 0
+                    )
+                    context.insert(LocalStudySession(dto: dto, localRevision: 1, syncState: .SYNCED))
+                }
+            }
+            try? context.save()
+        }
+    }
+    #endif
 
     var body: some Scene {
         WindowGroup {
@@ -36,6 +103,12 @@ private struct RootTabView: View {
     @Environment(AppCoordinator.self) private var coordinator
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
+    @Query(filter: #Predicate<LocalStudySession> { $0.deletedAt == nil })
+    private var activeSessions: [LocalStudySession]
+
+    private var pendingReviewCount: Int {
+        activeSessions.filter { $0.hasReviewCard && $0.reviewStatus != .REVIEWED }.count
+    }
 
     var body: some View {
         @Bindable var bindableCoordinator = coordinator
@@ -43,6 +116,11 @@ private struct RootTabView: View {
             TimerTabView()
                 .tabItem { Label("计时", systemImage: "stopwatch") }
                 .tag(AppTab.timer)
+
+            ReviewTabView()
+                .tabItem { Label("复习", systemImage: "rectangle.stack") }
+                .badge(pendingReviewCount)
+                .tag(AppTab.review)
 
             HistoryTabView()
                 .tabItem { Label("记录", systemImage: "list.bullet.rectangle") }

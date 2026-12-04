@@ -17,4 +17,8 @@ public record StudySessionDto(
         String createdAt,
         String updatedAt,
         long syncSeq,
-        String deletedAt) {}
+        String deletedAt,
+        String reviewHtml,
+        ReviewStatus reviewStatus,
+        int reviewCount,
+        String lastReviewedAt) {}

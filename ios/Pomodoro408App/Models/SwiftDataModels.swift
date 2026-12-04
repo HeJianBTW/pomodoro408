@@ -21,6 +21,10 @@ final class LocalStudySession {
     var updatedAt: String
     var syncSeq: Int64?
     var deletedAt: String?
+    var reviewHtml: String?
+    var reviewStatusRaw: String?
+    var reviewCount: Int = 0
+    var lastReviewedAt: String?
     var localRevision: Int
     var syncStateRaw: String
 
@@ -42,6 +46,10 @@ final class LocalStudySession {
         self.updatedAt = dto.updatedAt
         self.syncSeq = dto.syncSeq
         self.deletedAt = dto.deletedAt
+        self.reviewHtml = dto.reviewHtml
+        self.reviewStatusRaw = dto.reviewStatus?.rawValue
+        self.reviewCount = dto.reviewCount ?? 0
+        self.lastReviewedAt = dto.lastReviewedAt
         self.localRevision = localRevision
         self.syncStateRaw = syncState.rawValue
     }
@@ -53,6 +61,16 @@ final class LocalStudySession {
     var syncState: SyncState {
         get { SyncState(rawValue: syncStateRaw) ?? .PENDING }
         set { syncStateRaw = newValue.rawValue }
+    }
+
+    var reviewStatus: ReviewStatus? {
+        get { reviewStatusRaw.flatMap(ReviewStatus.init(rawValue:)) }
+        set { reviewStatusRaw = newValue?.rawValue }
+    }
+
+    var hasReviewCard: Bool {
+        guard let html = reviewHtml else { return false }
+        return !html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     func toDTO() -> StudySessionDTO {
@@ -73,7 +91,11 @@ final class LocalStudySession {
             createdAt: createdAt,
             updatedAt: updatedAt,
             syncSeq: syncSeq,
-            deletedAt: deletedAt
+            deletedAt: deletedAt,
+            reviewHtml: reviewHtml,
+            reviewStatus: reviewStatus,
+            reviewCount: reviewCount,
+            lastReviewedAt: lastReviewedAt
         )
     }
 
@@ -94,6 +116,10 @@ final class LocalStudySession {
         updatedAt = dto.updatedAt
         syncSeq = dto.syncSeq
         deletedAt = dto.deletedAt
+        reviewHtml = dto.reviewHtml
+        reviewStatusRaw = dto.reviewStatus?.rawValue
+        reviewCount = dto.reviewCount ?? 0
+        lastReviewedAt = dto.lastReviewedAt
     }
 }
 

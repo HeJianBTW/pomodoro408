@@ -369,24 +369,36 @@ struct TimerTabView: View {
         let startStr = UtcTimestamp.formatUtcToLocalTime(session.startedAt)
         let endStr = UtcTimestamp.formatUtcToLocalTime(session.endedAt)
         return VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(taskName)
                     .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
                     .lineLimit(1)
                 Spacer(minLength: 8)
-                Text("\(MonolithDurationFormatter.compactChinese(seconds: session.actualSeconds)) · \(startStr) – \(endStr)")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
+                Text(MonolithDurationFormatter.compactChinese(seconds: session.actualSeconds))
+                    .font(.subheadline.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(MonolithPalette.accent(for: colorScheme))
             }
-            if let note = session.note, !note.isEmpty {
-                Text(note)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
+
+            HStack(spacing: 6) {
+                Text("\(startStr) – \(endStr)")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.tertiary)
+
+                if let note = session.note, !note.isEmpty {
+                    Text("·")
+                        .font(.caption)
+                        .foregroundStyle(.quaternary)
+                    Text(note)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
             }
         }
-        .padding(18)
-        .monolithGlassCard(cornerRadius: 22)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
+        .monolithGlassCard(cornerRadius: 20)
     }
 
     private var syncDotButton: some View {

@@ -5,6 +5,7 @@ import SwiftData
 
 enum AppTab: Hashable {
     case timer
+    case review
     case history
     case stats
 }
@@ -456,5 +457,40 @@ final class AppCoordinator {
 
         activeTimer = nil
         liveActivityManager.endAll(for: sid)
+    }
+
+    func markSessionReviewed(_ session: LocalStudySession) {
+        do {
+            let now = try UtcTimestamp.format(Date())
+            session.reviewStatus = .REVIEWED
+            session.reviewCount += 1
+            session.lastReviewedAt = now
+            session.updatedAt = now
+            session.localRevision += 1
+            session.syncState = .PENDING
+            try modelContext.save()
+            triggerAutoSync()
+        } catch {
+            modelContext.rollback()
+            lastStatusMessage = "保存复习状态失败：\(error.localizedDescription)"
+        }
+    }
+
+    func resetSessionReview(_ session: LocalStudySession, decrementCount: Bool = false) {
+        do {
+            let now = try UtcTimestamp.format(Date())
+            session.reviewStatus = .PENDING
+            if decrementCount {
+                session.reviewCount = max(0, session.reviewCount - 1)
+            }
+            session.updatedAt = now
+            session.localRevision += 1
+            session.syncState = .PENDING
+            try modelContext.save()
+            triggerAutoSync()
+        } catch {
+            modelContext.rollback()
+            lastStatusMessage = "恢复待复习状态失败：\(error.localizedDescription)"
+        }
     }
 }

@@ -3,6 +3,7 @@ package com.pomodoro408.service;
 import com.pomodoro408.api.ApiException;
 import com.pomodoro408.domain.DomainValidator;
 import com.pomodoro408.domain.PatchField;
+import com.pomodoro408.domain.ReviewStatus;
 import com.pomodoro408.domain.SessionMode;
 import com.pomodoro408.domain.SessionSource;
 import com.pomodoro408.domain.SessionStatus;
@@ -136,6 +137,10 @@ public class StudySessionService {
                 now,
                 now,
                 seq,
+                null,
+                null,
+                null,
+                0,
                 null);
         sessionRepository.insert(row);
         log.info("Created study session id={} subject={} status={} syncSeq={}", id, cmd.subject(), cmd.status(), seq);
@@ -239,7 +244,11 @@ public class StudySessionService {
                 existing.createdAt(),
                 now,
                 seq,
-                null);
+                null,
+                existing.reviewHtml(),
+                existing.reviewStatus(),
+                existing.reviewCount(),
+                existing.lastReviewedAt());
         sessionRepository.update(updated);
         log.info("Updated study session id={} syncSeq={}", validId, seq);
         return updated;
@@ -270,7 +279,11 @@ public class StudySessionService {
                 existing.createdAt(),
                 now,
                 seq,
-                now);
+                now,
+                existing.reviewHtml(),
+                existing.reviewStatus(),
+                existing.reviewCount(),
+                existing.lastReviewedAt());
         sessionRepository.update(deleted);
         log.info("Soft-deleted study session id={} syncSeq={}", validId, seq);
     }
@@ -350,6 +363,10 @@ public class StudySessionService {
                 now,
                 now,
                 seq,
+                null,
+                null,
+                null,
+                0,
                 null);
         sessionRepository.insert(row);
         if (hasClientRequestId) {
@@ -393,6 +410,86 @@ public class StudySessionService {
                         endedAtField,
                         PatchField.absent(),
                         note == null ? PatchField.absent() : PatchField.of(note)));
+    }
+
+    @Transactional
+    public StudySessionDto saveReviewHtml(String id, String reviewHtmlRaw, ReviewStatus reviewStatus) {
+        String validId = DomainValidator.requireUuid(id, "id");
+        StudySessionDto existing = sessionRepository
+                .findActiveById(validId)
+                .orElseThrow(() -> ApiException.notFound("Session not found: " + validId));
+        if (reviewHtmlRaw == null || reviewHtmlRaw.trim().isEmpty()) {
+            throw ApiException.validation("reviewHtml must not be blank");
+        }
+        String html = reviewHtmlRaw.trim();
+        ReviewStatus targetStatus = reviewStatus != null ? reviewStatus : ReviewStatus.PENDING;
+        String now = UtcTime.nowString();
+        long seq = syncSequenceRepository.nextSeq();
+        StudySessionDto updated = new StudySessionDto(
+                existing.id(),
+                existing.subject(),
+                existing.topicTag(),
+                existing.taskId(),
+                existing.mode(),
+                existing.status(),
+                existing.plannedMinutes(),
+                existing.actualSeconds(),
+                existing.startedAt(),
+                existing.endedAt(),
+                existing.interruptReason(),
+                existing.note(),
+                existing.source(),
+                existing.createdAt(),
+                now,
+                seq,
+                null,
+                html,
+                targetStatus,
+                existing.reviewCount(),
+                existing.lastReviewedAt());
+        sessionRepository.update(updated);
+        log.info("Saved review HTML for session id={} status={} syncSeq={}", validId, targetStatus, seq);
+        return updated;
+    }
+
+    @Transactional
+    public StudySessionDto markReviewed(String id, ReviewStatus status) {
+        String validId = DomainValidator.requireUuid(id, "id");
+        if (status == null) {
+            throw ApiException.validation("reviewStatus is required");
+        }
+        StudySessionDto existing = sessionRepository
+                .findActiveById(validId)
+                .orElseThrow(() -> ApiException.notFound("Session not found: " + validId));
+        String now = UtcTime.nowString();
+        int nextCount = status == ReviewStatus.REVIEWED ? existing.reviewCount() + 1 : existing.reviewCount();
+        String nextReviewedAt = status == ReviewStatus.REVIEWED ? now : existing.lastReviewedAt();
+        long seq = syncSequenceRepository.nextSeq();
+        StudySessionDto updated = new StudySessionDto(
+                existing.id(),
+                existing.subject(),
+                existing.topicTag(),
+                existing.taskId(),
+                existing.mode(),
+                existing.status(),
+                existing.plannedMinutes(),
+                existing.actualSeconds(),
+                existing.startedAt(),
+                existing.endedAt(),
+                existing.interruptReason(),
+                existing.note(),
+                existing.source(),
+                existing.createdAt(),
+                now,
+                seq,
+                null,
+                existing.reviewHtml(),
+                status,
+                nextCount,
+                nextReviewedAt);
+        sessionRepository.update(updated);
+        log.info("Updated review status for session id={} status={} count={} syncSeq={}", validId, status, nextCount, seq);
+        return updated;
     }
 
     private String buildMcpFingerprint(

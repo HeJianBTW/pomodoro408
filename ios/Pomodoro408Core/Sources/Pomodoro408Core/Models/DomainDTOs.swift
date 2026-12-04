@@ -29,6 +29,11 @@ public enum SyncState: String, Codable, CaseIterable, Sendable, Hashable {
     case FAILED
 }
 
+public enum ReviewStatus: String, Codable, CaseIterable, Sendable, Hashable {
+    case PENDING
+    case REVIEWED
+}
+
 public struct StudySessionDTO: Codable, Equatable, Sendable, Identifiable {
     public var id: String
     public var subject: Subject408
@@ -47,6 +52,10 @@ public struct StudySessionDTO: Codable, Equatable, Sendable, Identifiable {
     public var updatedAt: String
     public var syncSeq: Int64?
     public var deletedAt: String?
+    public var reviewHtml: String?
+    public var reviewStatus: ReviewStatus?
+    public var reviewCount: Int?
+    public var lastReviewedAt: String?
 
     public init(
         id: String,
@@ -65,7 +74,11 @@ public struct StudySessionDTO: Codable, Equatable, Sendable, Identifiable {
         createdAt: String,
         updatedAt: String,
         syncSeq: Int64? = nil,
-        deletedAt: String? = nil
+        deletedAt: String? = nil,
+        reviewHtml: String? = nil,
+        reviewStatus: ReviewStatus? = nil,
+        reviewCount: Int? = nil,
+        lastReviewedAt: String? = nil
     ) {
         self.id = id
         self.subject = subject
@@ -84,6 +97,10 @@ public struct StudySessionDTO: Codable, Equatable, Sendable, Identifiable {
         self.updatedAt = updatedAt
         self.syncSeq = syncSeq
         self.deletedAt = deletedAt
+        self.reviewHtml = reviewHtml
+        self.reviewStatus = reviewStatus
+        self.reviewCount = reviewCount
+        self.lastReviewedAt = lastReviewedAt
     }
 }
 
@@ -183,6 +200,10 @@ public struct SyncSessionUploadDTO: Codable, Equatable, Sendable {
     public var createdAt: String
     public var updatedAt: String
     public var deletedAt: String?
+    public var reviewHtml: String?
+    public var reviewStatus: ReviewStatus?
+    public var reviewCount: Int?
+    public var lastReviewedAt: String?
 
     public init(from session: StudySessionDTO) {
         self.id = session.id
@@ -201,6 +222,10 @@ public struct SyncSessionUploadDTO: Codable, Equatable, Sendable {
         self.createdAt = session.createdAt
         self.updatedAt = session.updatedAt
         self.deletedAt = session.deletedAt
+        self.reviewHtml = session.reviewHtml
+        self.reviewStatus = session.reviewStatus
+        self.reviewCount = session.reviewCount
+        self.lastReviewedAt = session.lastReviewedAt
     }
 }
 

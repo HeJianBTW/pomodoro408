@@ -137,6 +137,8 @@ class T05McpTest {
                 "log_study_session",
                 "update_study_session",
                 "delete_study_session",
+                "save_session_review_html",
+                "mark_session_reviewed",
                 "list_study_tasks",
                 "create_study_task",
                 "update_study_task",
@@ -199,6 +201,25 @@ class T05McpTest {
                         "clientRequestId", reqId));
         assertThat(conflictResult.path("isError").asBoolean(false)).isTrue();
         assertThat(conflictResult.get("content").get(0).get("text").asText()).contains("IDEMPOTENCY_CONFLICT");
+
+        // 5b. save_session_review_html + mark_session_reviewed
+        JsonNode savedReview = parseToolJson(callTool(
+                sessionId,
+                "save_session_review_html",
+                Map.of(
+                        "id", reqId,
+                        "reviewHtml", "<!DOCTYPE html><html><body><h1>OS Review</h1></body></html>")));
+        assertThat(savedReview.get("reviewHtml").asText()).contains("OS Review");
+        assertThat(savedReview.get("reviewStatus").asText()).isEqualTo("PENDING");
+        assertThat(savedReview.get("reviewCount").asInt()).isEqualTo(0);
+
+        JsonNode markedReviewed = parseToolJson(callTool(
+                sessionId,
+                "mark_session_reviewed",
+                Map.of("id", reqId)));
+        assertThat(markedReviewed.get("reviewStatus").asText()).isEqualTo("REVIEWED");
+        assertThat(markedReviewed.get("reviewCount").asInt()).isEqualTo(1);
+        assertThat(markedReviewed.get("lastReviewedAt").isNull()).isFalse();
 
         // Verify task completedPomodoros auto-incremented to 1
         JsonNode tasksList = parseToolJson(callTool(sessionId, "list_study_tasks", Map.of("subject", "OS")));

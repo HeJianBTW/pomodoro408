@@ -2,6 +2,7 @@ package com.pomodoro408.service;
 
 import com.pomodoro408.api.ApiException;
 import com.pomodoro408.domain.DomainValidator;
+import com.pomodoro408.domain.ReviewStatus;
 import com.pomodoro408.domain.SessionMode;
 import com.pomodoro408.domain.SessionSource;
 import com.pomodoro408.domain.SessionStatus;
@@ -201,6 +202,15 @@ public class SyncService {
         int cmp = incoming.updatedAt().compareTo(existing.updatedAt());
         if (cmp > 0) {
             long seq = syncSequenceRepository.nextSeq();
+            // Preserve server-attached reviewHtml if an older client sends null reviewHtml
+            String mergedReviewHtml = incoming.reviewHtml() != null ? incoming.reviewHtml() : existing.reviewHtml();
+            ReviewStatus mergedReviewStatus = incoming.reviewStatus() != null
+                    ? incoming.reviewStatus()
+                    : (mergedReviewHtml != null ? existing.reviewStatus() : null);
+            int mergedReviewCount = Math.max(incoming.reviewCount(), existing.reviewCount());
+            String mergedLastReviewedAt = incoming.lastReviewedAt() != null
+                    ? incoming.lastReviewedAt()
+                    : existing.lastReviewedAt();
             StudySessionDto updated = new StudySessionDto(
                     existing.id(),
                     incoming.subject(),
@@ -218,7 +228,11 @@ public class SyncService {
                     existing.createdAt(),
                     incoming.updatedAt(),
                     seq,
-                    incoming.deletedAt());
+                    incoming.deletedAt(),
+                    mergedReviewHtml,
+                    mergedReviewStatus,
+                    mergedReviewCount,
+                    mergedLastReviewedAt);
             sessionRepository.update(updated);
             acceptedSessionIds.add(incoming.id());
         } else {
@@ -328,6 +342,15 @@ public class SyncService {
             String deletedAt = item.deletedAt() == null
                     ? null
                     : UtcTime.format(DomainValidator.parseUtc(item.deletedAt(), "deletedAt"));
+            String reviewHtml = DomainValidator.optionalUnlimitedText(item.reviewHtml());
+            ReviewStatus reviewStatus = item.reviewStatus();
+            int reviewCount = item.reviewCount() == null ? 0 : item.reviewCount();
+            if (reviewCount < 0) {
+                throw ApiException.validation("reviewCount must be >= 0");
+            }
+            String lastReviewedAt = item.lastReviewedAt() == null
+                    ? null
+                    : UtcTime.format(DomainValidator.parseUtc(item.lastReviewedAt(), "lastReviewedAt"));
 
             if (updatedAt.isAfter(maxAllowedUpdatedAt)) {
                 throw ApiException.clockSkew(
@@ -354,7 +377,11 @@ public class SyncService {
                     item.source(),
                     UtcTime.format(createdAt),
                     UtcTime.format(updatedAt),
-                    deletedAt);
+                    deletedAt,
+                    reviewHtml,
+                    reviewStatus,
+                    reviewCount,
+                    lastReviewedAt);
         } catch (ApiException ex) {
             if (ex.getCode() == com.pomodoro408.api.ErrorCode.CLOCK_SKEW_TOO_LARGE) {
                 throw ex;
@@ -388,7 +415,11 @@ public class SyncService {
                 && Objects.equals(a.interruptReason(), b.interruptReason())
                 && Objects.equals(a.note(), b.note())
                 && a.source() == b.source()
-                && Objects.equals(a.deletedAt(), b.deletedAt());
+                && Objects.equals(a.deletedAt(), b.deletedAt())
+                && Objects.equals(a.reviewHtml(), b.reviewHtml())
+                && a.reviewStatus() == b.reviewStatus()
+                && a.reviewCount() == b.reviewCount()
+                && Objects.equals(a.lastReviewedAt(), b.lastReviewedAt());
     }
 
     private record ValidatedTask(
@@ -428,13 +459,17 @@ public class SyncService {
             SessionSource source,
             String createdAt,
             String updatedAt,
-            String deletedAt) {
+            String deletedAt,
+            String reviewHtml,
+            ReviewStatus reviewStatus,
+            int reviewCount,
+            String lastReviewedAt) {
 
         StudySessionDto toDto(long seq) {
             return new StudySessionDto(
                     id, subject, topicTag, taskId, mode, status, plannedMinutes,
                     actualSeconds, startedAt, endedAt, interruptReason, note, source,
-                    createdAt, updatedAt, seq, deletedAt);
+                    createdAt, updatedAt, seq, deletedAt, reviewHtml, reviewStatus, reviewCount, lastReviewedAt);
         }
     }
 
@@ -470,7 +505,11 @@ public class SyncService {
             SessionSource source,
             String createdAt,
             String updatedAt,
-            String deletedAt) {}
+            String deletedAt,
+            String reviewHtml,
+            ReviewStatus reviewStatus,
+            Integer reviewCount,
+            String lastReviewedAt) {}
 
     public record SyncResponse(
             long latestSyncSeq,

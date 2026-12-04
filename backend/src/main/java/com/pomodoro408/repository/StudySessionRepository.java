@@ -1,5 +1,6 @@
 package com.pomodoro408.repository;
 
+import com.pomodoro408.domain.ReviewStatus;
 import com.pomodoro408.domain.SessionMode;
 import com.pomodoro408.domain.SessionSource;
 import com.pomodoro408.domain.SessionStatus;
@@ -89,11 +90,13 @@ public class StudySessionRepository {
                         INSERT INTO study_sessions (
                             id, subject, topic_tag, task_id, mode, status,
                             planned_minutes, actual_seconds, started_at, ended_at,
-                            interrupt_reason, note, source, created_at, updated_at, sync_seq, deleted_at
+                            interrupt_reason, note, source, created_at, updated_at, sync_seq, deleted_at,
+                            review_html, review_status, review_count, last_reviewed_at
                         ) VALUES (
                             :id, :subject, :topicTag, :taskId, :mode, :status,
                             :plannedMinutes, :actualSeconds, :startedAt, :endedAt,
-                            :interruptReason, :note, :source, :createdAt, :updatedAt, :syncSeq, :deletedAt
+                            :interruptReason, :note, :source, :createdAt, :updatedAt, :syncSeq, :deletedAt,
+                            :reviewHtml, :reviewStatus, :reviewCount, :lastReviewedAt
                         )
                         """)
                 .param("id", row.id())
@@ -113,6 +116,10 @@ public class StudySessionRepository {
                 .param("updatedAt", row.updatedAt())
                 .param("syncSeq", row.syncSeq())
                 .param("deletedAt", row.deletedAt())
+                .param("reviewHtml", row.reviewHtml())
+                .param("reviewStatus", row.reviewStatus() == null ? null : row.reviewStatus().name())
+                .param("reviewCount", row.reviewCount())
+                .param("lastReviewedAt", row.lastReviewedAt())
                 .update();
     }
 
@@ -134,7 +141,11 @@ public class StudySessionRepository {
                             created_at = :createdAt,
                             updated_at = :updatedAt,
                             sync_seq = :syncSeq,
-                            deleted_at = :deletedAt
+                            deleted_at = :deletedAt,
+                            review_html = :reviewHtml,
+                            review_status = :reviewStatus,
+                            review_count = :reviewCount,
+                            last_reviewed_at = :lastReviewedAt
                         WHERE id = :id
                         """)
                 .param("id", row.id())
@@ -154,6 +165,10 @@ public class StudySessionRepository {
                 .param("updatedAt", row.updatedAt())
                 .param("syncSeq", row.syncSeq())
                 .param("deletedAt", row.deletedAt())
+                .param("reviewHtml", row.reviewHtml())
+                .param("reviewStatus", row.reviewStatus() == null ? null : row.reviewStatus().name())
+                .param("reviewCount", row.reviewCount())
+                .param("lastReviewedAt", row.lastReviewedAt())
                 .update();
     }
 
@@ -192,6 +207,7 @@ public class StudySessionRepository {
     }
 
     private StudySessionDto mapRow(ResultSet rs, int rowNum) throws SQLException {
+        String reviewStatusRaw = rs.getString("review_status");
         return new StudySessionDto(
                 rs.getString("id"),
                 Subject.valueOf(rs.getString("subject")),
@@ -209,6 +225,10 @@ public class StudySessionRepository {
                 rs.getString("created_at"),
                 rs.getString("updated_at"),
                 rs.getLong("sync_seq"),
-                rs.getString("deleted_at"));
+                rs.getString("deleted_at"),
+                rs.getString("review_html"),
+                reviewStatusRaw == null ? null : ReviewStatus.valueOf(reviewStatusRaw),
+                rs.getInt("review_count"),
+                rs.getString("last_reviewed_at"));
     }
 }

@@ -2,6 +2,7 @@ package com.pomodoro408.mcp;
 
 import com.pomodoro408.api.ApiException;
 import com.pomodoro408.domain.PatchField;
+import com.pomodoro408.domain.ReviewStatus;
 import com.pomodoro408.domain.SessionStatus;
 import com.pomodoro408.domain.StudySessionDto;
 import com.pomodoro408.domain.StudyTaskDto;
@@ -105,6 +106,28 @@ public class PomodoroMcpTools {
             sessionService.deleteSession(id);
             return Map.of("deleted", true, "id", id);
         });
+    }
+
+    @Tool(name = "save_session_review_html", description = "Attach or update a self-contained HTML visual review card for an existing study session. Defaults reviewStatus to PENDING so it appears in the iOS Review deck.")
+    public StudySessionDto saveSessionReviewHtml(
+            @ToolParam(required = true, description = "Session UUID") String id,
+            @ToolParam(required = true, description = "Complete self-contained HTML document for the review card") String reviewHtml,
+            @ToolParam(required = false, description = "Optional review status: PENDING (default) or REVIEWED") String reviewStatus) {
+        return execute(() -> sessionService.saveReviewHtml(
+                id,
+                reviewHtml,
+                parseEnum(ReviewStatus.class, reviewStatus, "reviewStatus")));
+    }
+
+    @Tool(name = "mark_session_reviewed", description = "Mark a study session as REVIEWED (increments reviewCount) or reset to PENDING.")
+    public StudySessionDto markSessionReviewed(
+            @ToolParam(required = true, description = "Session UUID") String id,
+            @ToolParam(required = false, description = "Target review status: REVIEWED (default) or PENDING") String reviewStatus) {
+        return execute(() -> sessionService.markReviewed(
+                id,
+                reviewStatus == null || reviewStatus.isBlank()
+                        ? ReviewStatus.REVIEWED
+                        : parseRequiredEnum(ReviewStatus.class, reviewStatus, "reviewStatus")));
     }
 
     @Tool(name = "list_study_tasks", description = "List non-deleted 408 study tasks with live completedPomodoros.")
