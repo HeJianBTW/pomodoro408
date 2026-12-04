@@ -73,6 +73,38 @@ final class LocalStudySession {
         return !html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    /// Extracts the clean <h1> (or <title>) heading from reviewHtml for list display.
+    var reviewDisplayTitle: String {
+        guard let html = reviewHtml, !html.isEmpty else {
+            return CustomTaskResolver.displayName(topicTag: topicTag, subject: subject)
+        }
+        if let h1 = Self.extractHtmlTagText(tag: "h1", from: html), !h1.isEmpty {
+            return h1
+        }
+        if let title = Self.extractHtmlTagText(tag: "title", from: html), !title.isEmpty {
+            return title
+        }
+        return CustomTaskResolver.displayName(topicTag: topicTag, subject: subject)
+    }
+
+    private static func extractHtmlTagText(tag: String, from html: String) -> String? {
+        let pattern = "<\(tag)[^>]*>([\\s\\S]*?)</\(tag)>"
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
+              let match = regex.firstMatch(in: html, range: NSRange(html.startIndex..., in: html)),
+              let range = Range(match.range(at: 1), in: html) else {
+            return nil
+        }
+        let inner = String(html[range])
+        let stripped = inner.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+            .replacingOccurrences(of: "&nbsp;", with: " ")
+            .replacingOccurrences(of: "&amp;", with: "&")
+            .replacingOccurrences(of: "&lt;", with: "<")
+            .replacingOccurrences(of: "&gt;", with: ">")
+            .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return stripped.isEmpty ? nil : stripped
+    }
+
     func toDTO() -> StudySessionDTO {
         StudySessionDTO(
             id: id,

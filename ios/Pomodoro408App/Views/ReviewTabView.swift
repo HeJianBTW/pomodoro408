@@ -356,17 +356,19 @@ struct ReviewTabView: View {
 
     private func reviewedRow(_ session: LocalStudySession) -> some View {
         let taskName = CustomTaskResolver.displayName(topicTag: session.topicTag, subject: session.subject)
+        let cardTitle = session.reviewDisplayTitle
         let duration = MonolithDurationFormatter.compactChinese(seconds: session.actualSeconds)
-        let timeStr = UtcTimestamp.formatUtcToLocalDateTime(session.startedAt)
+        let dateStr = String(UtcTimestamp.formatUtcToLocalDateTime(session.startedAt).prefix(16))
         let accent = MonolithPalette.accent(for: colorScheme)
 
         return VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text(taskName)
-                    .font(.headline)
+            HStack(alignment: .top, spacing: 8) {
+                Text(cardTitle)
+                    .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.primary)
-                Spacer()
-                Text("✓ 已复习 \(max(1, session.reviewCount)) 次")
+                    .lineLimit(2)
+                Spacer(minLength: 8)
+                Text("✓ \(max(1, session.reviewCount)) 次")
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(Color(red: 110.0 / 255.0, green: 196.0 / 255.0, blue: 156.0 / 255.0))
                     .padding(.horizontal, 8)
@@ -376,11 +378,12 @@ struct ReviewTabView: View {
                     )
             }
 
-            HStack {
-                Text("\(timeStr) · \(duration)")
+            HStack(spacing: 6) {
+                Text("\(taskName) · \(duration) · \(dateStr)")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
-                Spacer()
+                    .lineLimit(1)
+                Spacer(minLength: 8)
                 Button("放回重刷") {
                     deferredOrderIds.removeAll { $0 == session.id }
                     coordinator.resetSessionReview(session, decrementCount: false)
@@ -458,7 +461,7 @@ private struct ReviewedReaderSheet: View {
                     ReviewHtmlWebView(html: html, colorScheme: colorScheme)
                 }
             }
-            .navigationTitle(CustomTaskResolver.displayName(topicTag: session.topicTag, subject: session.subject))
+            .navigationTitle(session.reviewDisplayTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {

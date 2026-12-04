@@ -49,12 +49,15 @@ struct ReviewHtmlWebView: UIViewRepresentable {
               background: transparent !important;
               margin: 0 !important;
               padding: 0 !important;
+              max-width: 100% !important;
+              overflow-x: hidden !important;
               -webkit-text-size-adjust: 100%;
             }
             main {
               padding: 18px 16px 40px !important;
               max-width: 100% !important;
             }
+            svg { max-width: 100% !important; height: auto !important; }
             </style>
             """
         } else {
@@ -73,12 +76,15 @@ struct ReviewHtmlWebView: UIViewRepresentable {
               background: transparent !important;
               margin: 0 !important;
               padding: 0 !important;
+              max-width: 100% !important;
+              overflow-x: hidden !important;
               -webkit-text-size-adjust: 100%;
             }
             main {
               padding: 18px 16px 40px !important;
               max-width: 100% !important;
             }
+            svg { max-width: 100% !important; height: auto !important; }
             </style>
             """
         }
