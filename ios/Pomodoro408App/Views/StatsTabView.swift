@@ -3,6 +3,13 @@ import Pomodoro408Core
 import SwiftData
 import SwiftUI
 
+private enum ProgressSection: String, CaseIterable, Identifiable {
+    case map = "知识地图"
+    case stats = "时长统计"
+
+    var id: String { rawValue }
+}
+
 private enum StatsRange: String, CaseIterable, Identifiable {
     case today = "今日"
     case week = "本周"
@@ -14,9 +21,12 @@ private enum StatsRange: String, CaseIterable, Identifiable {
 
 struct StatsTabView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.displayScale) private var displayScale
     @Query(filter: #Predicate<LocalStudySession> { $0.deletedAt == nil })
     private var sessions: [LocalStudySession]
 
+    @State private var section: ProgressSection = .map
     @State private var selectedRange: StatsRange = .week
 
     private var summary: LocalStudySummary {
@@ -37,12 +47,61 @@ struct StatsTabView: View {
     }
 
     var body: some View {
-        NavigationStack {
-            ZStack {
-                MonolithCanvasBackground()
+        ZStack {
+            MonolithCanvasBackground()
 
-                ScrollView(showsIndicators: false) {
-                    VStack(spacing: 16) {
+            VStack(spacing: 10) {
+                topSegmentBar
+
+                if section == .map {
+                    KnowledgeMapView()
+                } else {
+                    statsScrollContent
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.top, 6)
+            .padding(.bottom, 8)
+        }
+    }
+
+    private var topSegmentBar: some View {
+        let accent = MonolithPalette.accent(for: colorScheme)
+        return HStack(spacing: 2) {
+            ForEach(ProgressSection.allCases) { item in
+                let isSelected = section == item
+                Button {
+                    withAnimation(reduceMotion ? .easeInOut(duration: 0.15) : .spring(response: 0.28, dampingFraction: 0.85)) {
+                        section = item
+                    }
+                } label: {
+                    Text(item.rawValue)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(isSelected ? accent : .secondary)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 6)
+                        .background {
+                            if isSelected {
+                                Capsule().fill(accent.opacity(colorScheme == .dark ? 0.16 : 0.12))
+                            }
+                        }
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(3)
+        .background(
+            Capsule()
+                .fill(colorScheme == .dark ? MonolithPalette.graphiteCard : Color(uiColor: .secondarySystemGroupedBackground))
+        )
+        .overlay(
+            Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 1 / displayScale)
+        )
+    }
+
+    private var statsScrollContent: some View {
+        ScrollView(showsIndicators: false) {
+            VStack(spacing: 16) {
                         Picker("统计范围", selection: $selectedRange) {
                             ForEach(StatsRange.allCases) { range in
                                 Text(range.rawValue).tag(range)
@@ -125,14 +184,10 @@ struct StatsTabView: View {
                         }
                         .padding(18)
                         .monolithGlassCard(cornerRadius: 24)
-                    }
-                    .padding(.horizontal, 20)
-                    .padding(.top, 8)
-                    .padding(.bottom, 28)
-                    .animation(MonolithMotion.layoutReorder(reduceMotion: reduceMotion), value: selectedRange)
-                }
             }
-            .navigationTitle("统计")
+            .padding(.top, 4)
+            .padding(.bottom, 28)
+            .animation(MonolithMotion.layoutReorder(reduceMotion: reduceMotion), value: selectedRange)
         }
     }
 

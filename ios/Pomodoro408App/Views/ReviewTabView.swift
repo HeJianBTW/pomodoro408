@@ -34,6 +34,8 @@ struct ReviewTabView: View {
     @State private var isDismissingCard = false
     @State private var undoStack: [ReviewUndoEntry] = []
     @State private var inspectingSession: LocalStudySession?
+    @State private var isImmersiveReading = false
+    @State private var cardContentHeights: [String: CGFloat] = [:]
 
     private var reviewSessions: [LocalStudySession] {
         allSessions.filter { $0.hasReviewCard }
@@ -59,18 +61,29 @@ struct ReviewTabView: View {
         ZStack {
             MonolithCanvasBackground()
 
-            VStack(spacing: 8) {
-                compactHeaderBar
+            VStack(spacing: isImmersiveReading ? 0 : 6) {
+                if !isImmersiveReading {
+                    compactHeaderBar
+                        .padding(.horizontal, 12)
+                        .padding(.top, 4)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
 
                 if segment == .pending {
                     pendingDeckArea
+                        .padding(.horizontal, 4)
+                        .ignoresSafeArea(.container, edges: .bottom)
                 } else {
                     reviewedListArea
+                        .padding(.horizontal, 12)
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.top, 4)
-            .padding(.bottom, 6)
+        }
+        .animation(reduceMotion ? .easeInOut(duration: 0.15) : .spring(response: 0.32, dampingFraction: 0.88), value: isImmersiveReading)
+        .onChange(of: segment) { _, newValue in
+            if newValue != .pending {
+                isImmersiveReading = false
+            }
         }
         .sheet(item: $inspectingSession) { session in
             ReviewedReaderSheet(session: session)
@@ -209,7 +222,16 @@ struct ReviewTabView: View {
         return ZStack(alignment: .top) {
             Group {
                 if let html = session.reviewHtml {
-                    ReviewHtmlWebView(html: html, colorScheme: colorScheme)
+                    let heightBinding = Binding<CGFloat>(
+                        get: { cardContentHeights[session.id] ?? 760 },
+                        set: { cardContentHeights[session.id] = $0 }
+                    )
+                    ScrollView(.vertical, showsIndicators: false) {
+                        ReviewHtmlWebView(html: html, colorScheme: colorScheme, dynamicHeight: heightBinding)
+                            .frame(height: heightBinding.wrappedValue)
+                            .padding(.bottom, 84)
+                    }
+                    .modifier(ScrollImmersionObserver(isEnabled: isFront, isImmersive: $isImmersiveReading))
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: cardRadius, style: .continuous))
@@ -320,6 +342,7 @@ struct ReviewTabView: View {
                 undoStack.append(ReviewUndoEntry(sessionId: session.id, wasReviewed: false))
             }
             dragOffsetX = 0
+            isImmersiveReading = false
             isDismissingCard = false
         }
     }
@@ -445,6 +468,7 @@ private struct ReviewedReaderSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
     @State private var showRaw = false
+    @State private var contentHeight: CGFloat = 760
 
     var body: some View {
         NavigationStack {
@@ -458,7 +482,11 @@ private struct ReviewedReaderSheet: View {
                             .padding(18)
                     }
                 } else if let html = session.reviewHtml {
-                    ReviewHtmlWebView(html: html, colorScheme: colorScheme)
+                    ScrollView(.vertical, showsIndicators: false) {
+                        ReviewHtmlWebView(html: html, colorScheme: colorScheme, dynamicHeight: $contentHeight)
+                            .frame(height: contentHeight)
+                            .padding(.bottom, 32)
+                    }
                 }
             }
             .navigationTitle(session.reviewDisplayTitle)
@@ -475,6 +503,30 @@ private struct ReviewedReaderSheet: View {
                     }
                 }
             }
+        }
+    }
+}
+
+private struct ScrollImmersionObserver: ViewModifier {
+    let isEnabled: Bool
+    @Binding var isImmersive: Bool
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.onScrollGeometryChange(for: CGFloat.self) { geo in
+                geo.contentOffset.y
+            } action: { oldY, newY in
+                guard isEnabled else { return }
+                if newY <= 16 {
+                    if isImmersive { isImmersive = false }
+                } else if newY - oldY > 6, newY > 32, !isImmersive {
+                    isImmersive = true
+                } else if newY - oldY < -10, isImmersive {
+                    isImmersive = false
+                }
+            }
+        } else {
+            content
         }
     }
 }

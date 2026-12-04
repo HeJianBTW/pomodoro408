@@ -34,6 +34,8 @@ struct Pomodoro408App: App {
         let args = ProcessInfo.processInfo.arguments
         if args.contains("-openReviewTab") {
             coordinator.selectedTab = .review
+        } else if args.contains("-openMapTab") {
+            coordinator.selectedTab = .stats
         }
         if let dirIdx = args.firstIndex(of: "-seedReviewDir"), dirIdx + 1 < args.count {
             let dir = args[dirIdx + 1]
@@ -61,9 +63,13 @@ struct Pomodoro408App: App {
                 let desc = FetchDescriptor<LocalStudySession>(predicate: #Predicate { $0.id == sid })
                 if let existing = try? context.fetch(desc).first {
                     existing.reviewHtml = html
-                    existing.reviewStatus = .PENDING
+                    existing.reviewStatus = item.id.hasSuffix("410") ? .REVIEWED : .PENDING
+                    if item.id.hasSuffix("410") {
+                        existing.reviewCount = max(1, existing.reviewCount)
+                    }
                 } else if let end = try? UtcTimestamp.format(Date().addingTimeInterval(-item.ago)),
                           let start = try? UtcTimestamp.format(Date().addingTimeInterval(-item.ago - Double(item.seconds))) {
+                    let isReviewedSeed = item.id.hasSuffix("410")
                     let dto = StudySessionDTO(
                         id: sid,
                         subject: item.subject,
@@ -79,8 +85,8 @@ struct Pomodoro408App: App {
                         createdAt: end,
                         updatedAt: end,
                         reviewHtml: html,
-                        reviewStatus: .PENDING,
-                        reviewCount: 0
+                        reviewStatus: isReviewedSeed ? .REVIEWED : .PENDING,
+                        reviewCount: isReviewedSeed ? 1 : 0
                     )
                     context.insert(LocalStudySession(dto: dto, localRevision: 1, syncState: .SYNCED))
                 }
@@ -119,7 +125,6 @@ private struct RootTabView: View {
 
             ReviewTabView()
                 .tabItem { Label("复习", systemImage: "rectangle.stack") }
-                .badge(pendingReviewCount)
                 .tag(AppTab.review)
 
             HistoryTabView()
@@ -127,10 +132,11 @@ private struct RootTabView: View {
                 .tag(AppTab.history)
 
             StatsTabView()
-                .tabItem { Label("统计", systemImage: "chart.bar.xaxis") }
+                .tabItem { Label("图谱", systemImage: "point.3.connected.trianglepath.dotted") }
                 .tag(AppTab.stats)
         }
         .tint(MonolithPalette.accent(for: colorScheme))
+        .modifier(NativeTabBarMinimizeModifier())
         .onOpenURL { url in
             if url.scheme == "pomodoro408" {
                 coordinator.selectedTab = .timer
@@ -143,5 +149,19 @@ private struct RootTabView: View {
                 coordinator.triggerAutoSync()
             }
         }
+    }
+}
+
+private struct NativeTabBarMinimizeModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            content.tabBarMinimizeBehavior(.onScrollDown)
+        } else {
+            content
+        }
+        #else
+        content
+        #endif
     }
 }
