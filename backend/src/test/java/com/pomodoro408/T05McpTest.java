@@ -137,6 +137,7 @@ class T05McpTest {
                 "log_study_session",
                 "update_study_session",
                 "delete_study_session",
+                "get_session_review_html",
                 "save_session_review_html",
                 "mark_session_reviewed",
                 "list_study_tasks",
@@ -229,6 +230,26 @@ class T05McpTest {
         assertThat(markedReviewed.get("reviewStatus").asText()).isEqualTo("REVIEWED");
         assertThat(markedReviewed.get("reviewCount").asInt()).isEqualTo(1);
         assertThat(markedReviewed.get("lastReviewedAt").isNull()).isFalse();
+
+        // Updating HTML on an already-REVIEWED session without reviewStatus preserves REVIEWED
+        JsonNode updatedReview = parseToolJson(callTool(
+                sessionId,
+                "save_session_review_html",
+                Map.of(
+                        "id", reqId,
+                        "reviewHtml", "<!DOCTYPE html><html><body><h1>OS Review v2</h1></body></html>")));
+        assertThat(updatedReview.get("reviewStatus").asText()).isEqualTo("REVIEWED");
+        assertThat(updatedReview.get("reviewCount").asInt()).isEqualTo(1);
+
+        // get_session_review_html returns the full HTML body for a single session
+        JsonNode fetchedReview = parseToolJson(callTool(
+                sessionId,
+                "get_session_review_html",
+                Map.of("id", reqId)));
+        assertThat(fetchedReview.get("id").asText()).isEqualTo(reqId);
+        assertThat(fetchedReview.get("reviewHtml").asText()).contains("OS Review v2");
+        assertThat(fetchedReview.get("reviewStatus").asText()).isEqualTo("REVIEWED");
+        assertThat(fetchedReview.get("reviewCount").asInt()).isEqualTo(1);
 
         // Verify task completedPomodoros auto-incremented to 1
         JsonNode tasksList = parseToolJson(callTool(sessionId, "list_study_tasks", Map.of("subject", "OS")));

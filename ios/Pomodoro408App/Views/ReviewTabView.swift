@@ -219,7 +219,7 @@ struct ReviewTabView: View {
             let frontSession = partitions.pending[0]
             SwipeableReviewDeckCard(
                 sessionId: frontSession.id,
-                documentId: "\(frontSession.id)::\(frontSession.updatedAt)::\(frontSession.reviewHtml?.count ?? 0)",
+                documentId: "\(frontSession.id)::\(frontSession.syncSeq ?? 0)::\(frontSession.updatedAt)::\(frontSession.reviewHtml?.count ?? 0)",
                 html: frontSession.reviewHtml ?? "",
                 topInset: topInset,
                 onScrollImmersionChanged: { immersive in

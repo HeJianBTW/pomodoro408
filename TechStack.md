@@ -208,7 +208,7 @@ pomodoro408/
   - `review_html` 由服务端独占维护；iOS 上传省略 `reviewHtml`（发 `null`），服务端合并时若库中已有 `review_html` 则始终保留服务端版本，避免旧客户端覆盖新版卡片。
   - `save_session_review_html` 与 `mark_session_reviewed` 仅推进 `sync_seq` 不改写 `updated_at`，确保客户端离线修改笔记/标签时不被服务端挂卡的 LWW 静默覆盖。
   - 客户端从 `REVIEWED` 撤回为 `PENDING` 时保留客户端递减后的 `review_count` 与恢复后的 `last_reviewed_at`；同毫秒重试基于合并结果判等以保证幂等。
-- **MCP 复习工具（共 11 个工具）**：
-  - 新增 `save_session_review_html` 与 `mark_session_reviewed`。
-  - MCP 会话类返回统一使用精简视图（`hasReview`、`reviewHtmlBytes`、`reviewStatus`、`reviewCount`、`lastReviewedAt`），省略原始 `reviewHtml` 正文以防上下文膨胀。
+- **MCP 复习工具（共 12 个工具）**：
+  - 新增 `get_session_review_html`（按单条 UUID 按需读取完整 HTML 正文与复习元数据）、`save_session_review_html`（未传 `reviewStatus` 时沿用已有状态，首次挂卡默认 `PENDING`）与 `mark_session_reviewed`。
+  - MCP 会话列表与写接口返回统一使用精简视图（`hasReview`、`reviewHtmlBytes`、`reviewStatus`、`reviewCount`、`lastReviewedAt`），省略原始 `reviewHtml` 正文以防上下文膨胀。
 - **传输与存储优化**：后端启用 HTTP gzip 压缩（`>= 2KB`）、SQLite `IMMEDIATE` 事务 + `synchronous=NORMAL`、单语句 `UPDATE ... RETURNING current_seq`，统计接口走 4 列覆盖投影。

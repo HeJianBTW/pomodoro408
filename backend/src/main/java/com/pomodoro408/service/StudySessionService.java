@@ -427,7 +427,9 @@ public class StudySessionService {
         }
         String html = DomainValidator.optionalBoundedUtf8(
                 reviewHtmlRaw.trim(), "reviewHtml", DomainValidator.MAX_REVIEW_HTML_BYTES);
-        ReviewStatus targetStatus = reviewStatus != null ? reviewStatus : ReviewStatus.PENDING;
+        ReviewStatus targetStatus = reviewStatus != null
+                ? reviewStatus
+                : (existing.reviewStatus() != null ? existing.reviewStatus() : ReviewStatus.PENDING);
         int nextCount = targetStatus == ReviewStatus.REVIEWED
                 ? Math.max(1, existing.reviewCount())
                 : existing.reviewCount();

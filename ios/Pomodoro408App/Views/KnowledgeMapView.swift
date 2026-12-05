@@ -48,6 +48,7 @@ struct KnowledgeMapView: View {
         hasher.combine(allSessions.count)
         for s in allSessions {
             hasher.combine(s.id)
+            hasher.combine(s.syncSeq)
             hasher.combine(s.updatedAt)
             hasher.combine(s.reviewStatusRaw)
             hasher.combine(s.reviewCount)

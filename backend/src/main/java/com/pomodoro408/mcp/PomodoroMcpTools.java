@@ -109,11 +109,28 @@ public class PomodoroMcpTools {
         });
     }
 
-    @Tool(name = "save_session_review_html", description = "Attach or update a self-contained HTML visual review card (<= 512KB) for an existing study session. Defaults reviewStatus to PENDING so it appears in the iOS Review deck.")
+    @Tool(name = "get_session_review_html", description = "Fetch the full stored HTML visual review card and review metadata for a single study session by UUID.")
+    public SessionReviewDetail getSessionReviewHtml(
+            @ToolParam(required = true, description = "Session UUID") String id) {
+        return execute(() -> {
+            var session = sessionService.getSession(id);
+            return new SessionReviewDetail(
+                    session.id(),
+                    session.subject(),
+                    session.topicTag(),
+                    session.reviewStatus(),
+                    session.reviewCount(),
+                    session.lastReviewedAt(),
+                    session.syncSeq(),
+                    session.reviewHtml());
+        });
+    }
+
+    @Tool(name = "save_session_review_html", description = "Attach or update a self-contained HTML visual review card (<= 512KB) for an existing study session. Preserves existing reviewStatus if omitted (defaults to PENDING when attaching for the first time).")
     public McpSessionView saveSessionReviewHtml(
             @ToolParam(required = true, description = "Session UUID") String id,
             @ToolParam(required = true, description = "Complete self-contained HTML document (<= 512KB) for the review card") String reviewHtml,
-            @ToolParam(required = false, description = "Optional review status: PENDING (default) or REVIEWED") String reviewStatus) {
+            @ToolParam(required = false, description = "Optional review status: PENDING or REVIEWED; omit to keep existing status (or default to PENDING for new cards)") String reviewStatus) {
         return execute(() -> McpSessionView.from(sessionService.saveReviewHtml(
                 id,
                 reviewHtml,
@@ -222,4 +239,14 @@ public class PomodoroMcpTools {
             throw ApiException.validation("Invalid " + fieldName + ": " + raw);
         }
     }
+
+    public record SessionReviewDetail(
+            String id,
+            Subject subject,
+            String topicTag,
+            ReviewStatus reviewStatus,
+            int reviewCount,
+            String lastReviewedAt,
+            long syncSeq,
+            String reviewHtml) {}
 }

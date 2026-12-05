@@ -246,7 +246,7 @@ struct ReviewReaderSheet: View {
                     }
                 } else if let html = session.reviewHtml {
                     ReviewHtmlWebView(
-                        documentId: "\(session.id)::\(session.updatedAt)::\(html.count)",
+                        documentId: "\(session.id)::\(session.syncSeq ?? 0)::\(session.updatedAt)::\(html.count)",
                         html: html,
                         colorScheme: colorScheme
                     )
