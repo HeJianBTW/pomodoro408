@@ -6,6 +6,8 @@ struct ReviewHtmlWebView: UIViewRepresentable {
     let documentId: String
     let html: String
     let colorScheme: ColorScheme
+    var topContentInset: CGFloat = 0
+    var isSwiping: Bool = false
     var onScrollImmersionChanged: ((Bool) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
@@ -24,11 +26,36 @@ struct ReviewHtmlWebView: UIViewRepresentable {
         webView.scrollView.showsHorizontalScrollIndicator = false
         webView.scrollView.alwaysBounceHorizontal = false
         webView.scrollView.contentInsetAdjustmentBehavior = .never
+        webView.layer.cornerCurve = .continuous
+        webView.layer.masksToBounds = true
+        if topContentInset > 0 {
+            webView.scrollView.contentInset = UIEdgeInsets(top: topContentInset, left: 0, bottom: 0, right: 0)
+            webView.scrollView.verticalScrollIndicatorInsets = UIEdgeInsets(top: topContentInset, left: 0, bottom: 0, right: 0)
+        }
         return webView
     }
 
     func updateUIView(_ webView: WKWebView, context: Context) {
         context.coordinator.onScrollImmersionChanged = onScrollImmersionChanged
+
+        // Flip CALayer cornerRadius as a boolean state (once at drag start/end) instead of per-frame SwiftUI clipShape offscreen passes.
+        let targetRadius: CGFloat = isSwiping ? 28 : 0
+        if webView.layer.cornerRadius != targetRadius {
+            webView.layer.cornerRadius = targetRadius
+        }
+        // Freeze vertical WebView bounce while actively swiping horizontally so the two gestures never fight.
+        if webView.scrollView.isScrollEnabled == isSwiping {
+            webView.scrollView.isScrollEnabled = !isSwiping
+        }
+
+        if abs(webView.scrollView.contentInset.top - topContentInset) > 0.5 {
+            let wasAtTop = webView.scrollView.contentOffset.y <= -webView.scrollView.contentInset.top + 4
+            webView.scrollView.contentInset = UIEdgeInsets(top: topContentInset, left: 0, bottom: 0, right: 0)
+            webView.scrollView.verticalScrollIndicatorInsets = UIEdgeInsets(top: topContentInset, left: 0, bottom: 0, right: 0)
+            if wasAtTop {
+                webView.scrollView.setContentOffset(CGPoint(x: 0, y: -topContentInset), animated: false)
+            }
+        }
 
         if context.coordinator.lastColorScheme != colorScheme {
             context.coordinator.lastColorScheme = colorScheme
@@ -42,14 +69,14 @@ struct ReviewHtmlWebView: UIViewRepresentable {
         context.coordinator.lastLoadedKey = key
         context.coordinator.lastPreparedHtml = prepared
         context.coordinator.resetScrollTracking()
-        webView.scrollView.setContentOffset(.zero, animated: false)
+        webView.scrollView.setContentOffset(CGPoint(x: 0, y: -topContentInset), animated: false)
         webView.loadHTMLString(prepared, baseURL: nil)
     }
 
     private func applyBackground(to webView: WKWebView, scheme: ColorScheme) {
         let bgColor = scheme == .dark
-            ? UIColor(red: 27.0 / 255.0, green: 28.0 / 255.0, blue: 32.0 / 255.0, alpha: 1)
-            : UIColor.secondarySystemGroupedBackground
+            ? UIColor(red: 17.0 / 255.0, green: 18.0 / 255.0, blue: 20.0 / 255.0, alpha: 1)
+            : UIColor(red: 246.0 / 255.0, green: 247.0 / 255.0, blue: 249.0 / 255.0, alpha: 1)
         webView.backgroundColor = bgColor
         webView.underPageBackgroundColor = bgColor
         webView.scrollView.backgroundColor = bgColor
@@ -57,14 +84,14 @@ struct ReviewHtmlWebView: UIViewRepresentable {
 
     private static func prepareHtml(_ rawHtml: String, colorScheme: ColorScheme) -> String {
         let isDark = colorScheme == .dark
-        let bgHex = isDark ? "#1b1c20" : "#f6f7f9"
+        let bgHex = isDark ? "#111214" : "#f6f7f9"
         let themeVars = isDark
             ? """
               color-scheme: dark;
               --foreground: #f3f5f8;
               --muted-foreground: #9aa4b2;
-              --card: #22242a;
-              --secondary: #282b33;
+              --card: #1b1c20;
+              --secondary: #24262d;
               --border: rgba(255, 255, 255, 0.09);
               --radius: 16px;
               """
@@ -94,7 +121,7 @@ struct ReviewHtmlWebView: UIViewRepresentable {
           -webkit-text-size-adjust: 100%;
         }
         main {
-          padding: 16px 14px 28px !important;
+          padding: 12px 16px 112px !important;
           max-width: 100% !important;
         }
         h1 { font-size: 22px !important; line-height: 1.32 !important; }
@@ -142,7 +169,7 @@ struct ReviewHtmlWebView: UIViewRepresentable {
         }
 
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
-            let y = scrollView.contentOffset.y
+            let y = scrollView.contentOffset.y + scrollView.contentInset.top
             let delta = y - lastOffsetY
             lastOffsetY = y
 
