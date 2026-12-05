@@ -212,3 +212,11 @@ pomodoro408/
   - 新增 `get_session_review_html`（按单条 UUID 按需读取完整 HTML 正文与复习元数据）、`save_session_review_html`（未传 `reviewStatus` 时沿用已有状态，首次挂卡默认 `PENDING`）与 `mark_session_reviewed`。
   - MCP 会话列表与写接口返回统一使用精简视图（`hasReview`、`reviewHtmlBytes`、`reviewStatus`、`reviewCount`、`lastReviewedAt`），省略原始 `reviewHtml` 正文以防上下文膨胀。
 - **传输与存储优化**：后端启用 HTTP gzip 压缩（`>= 2KB`）、SQLite `IMMEDIATE` 事务 + `synchronous=NORMAL`、单语句 `UPDATE ... RETURNING current_seq`，统计接口走 4 列覆盖投影。
+
+## 9. 独立复习卡契约（V5）
+- review_cards 包含 UUID id、可空且唯一的 source_session_id 外键、subject、topic_tag、title、raw_note、review_html、review_status、review_count、last_reviewed_at、created_at、updated_at、sync_seq 与 deleted_at。
+- V5 将已有 HTML 卡片和已有复习状态的 session 迁入卡片表，沿用 session UUID 作为卡片 UUID，保留墓碑。迁移为每张卡分配大于原游标的独立序列，并推进全局序列。
+- V5 迁移阶段保留 session 旧复习字段，后续写链路改造统一桥接卡片表。旧接口在客户端迁移期间仍可调用。
+- 独立卡片使用全局同步序列参与增量同步，软删除使用永久墓碑。正文继续由服务端维护，按需读取，上限 512KB UTF-8。
+- 新增 MCP 卡片创建、列表、详情、修改、标记与删除入口，创建卡片不调用学习记录创建服务。
+- iOS 使用独立 SwiftData 卡片实体与 DTO，真实学习时长统计继续以学习记录为来源。

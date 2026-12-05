@@ -189,3 +189,10 @@
    - 本地统计聚合与任务自动贡献计数。
 4. **iOS 应用与 Widget 工程**：`ios/project.yml` 完整声明 `Pomodoro408App`（含 `NSSupportsLiveActivities` 与 Debug ATS 配置）和 `Pomodoro408Widgets`（共享 `PomodoroActivityAttributes.swift`）；若本机已安装 Xcode 则通过含扩展的 `xcodebuild` 验证，未安装时明确标明未验证边界并完成静态审查。
 5. **容器部署验证**：`deploy/Dockerfile`、`deploy/docker-compose.yml`、`.env.example` 与 `README.md` 齐全；若本机有 Docker 则在最终 Alpine 镜像挂载文件库实测首次迁移与重启保留数据，无 Docker 时明确标注。
+
+## 6. 已确认的复习卡独立实体与知识地图（2026-12-05）
+- 复习卡支持独立创建、浏览、编辑、复习标记与删除。笔记库导入不产生学习时长或专注次数。
+- 番茄记录生成的复习卡可关联来源学习记录。独立导入卡片的来源学习记录为空。
+- 迁移现有卡片的 HTML、笔记与复习次数、状态、时间。学习记录保留原始计时事实。
+- 计网知识地图提供图谱与思维导图，支持拖动、缩放与考点复习卡入口。目录按用户提供的计网脑图核对。
+- 占位学习记录的清理须有可核验来源，1 分钟时长不能单独作为判断依据。
