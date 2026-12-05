@@ -20,34 +20,53 @@ public struct PendingSessionSnapshot: Equatable, Sendable {
     }
 }
 
+public struct PendingReviewCardSnapshot: Equatable, Sendable {
+    public var dto: ReviewCardDTO
+    public var localRevision: Int
+
+    public init(dto: ReviewCardDTO, localRevision: Int) {
+        self.dto = dto
+        self.localRevision = localRevision
+    }
+}
+
 public struct LocalSyncSnapshot: Equatable, Sendable {
     public var lastSyncSeq: Int64
     public var pendingTasks: [PendingTaskSnapshot]
     public var pendingSessions: [PendingSessionSnapshot]
+    public var reviewCardsAfterSeq: Int64
+    public var pendingReviewCards: [PendingReviewCardSnapshot]
 
     public init(
         lastSyncSeq: Int64,
         pendingTasks: [PendingTaskSnapshot],
-        pendingSessions: [PendingSessionSnapshot]
+        pendingSessions: [PendingSessionSnapshot],
+        reviewCardsAfterSeq: Int64 = 0,
+        pendingReviewCards: [PendingReviewCardSnapshot] = []
     ) {
         self.lastSyncSeq = lastSyncSeq
         self.pendingTasks = pendingTasks
         self.pendingSessions = pendingSessions
+        self.reviewCardsAfterSeq = reviewCardsAfterSeq
+        self.pendingReviewCards = pendingReviewCards
     }
 }
 
 public struct SyncApplyPayload: Equatable, Sendable {
     public var uploadedTaskRevisions: [String: Int]
     public var uploadedSessionRevisions: [String: Int]
+    public var uploadedReviewCardRevisions: [String: Int]
     public var response: SyncResponseDTO
 
     public init(
         uploadedTaskRevisions: [String: Int],
         uploadedSessionRevisions: [String: Int],
+        uploadedReviewCardRevisions: [String: Int] = [:],
         response: SyncResponseDTO
     ) {
         self.uploadedTaskRevisions = uploadedTaskRevisions
         self.uploadedSessionRevisions = uploadedSessionRevisions
+        self.uploadedReviewCardRevisions = uploadedReviewCardRevisions
         self.response = response
     }
 }
@@ -58,6 +77,7 @@ public protocol SyncLocalStore: Sendable {
     func markSyncFailure(
         taskRevisions: [String: Int],
         sessionRevisions: [String: Int],
+        reviewCardRevisions: [String: Int],
         message: String,
         isClientError: Bool
     ) async throws
@@ -95,11 +115,16 @@ public actor SyncEngine {
         let sessionRevisions = Dictionary(
             uniqueKeysWithValues: snapshot.pendingSessions.map { ($0.dto.id, $0.localRevision) }
         )
+        let reviewCardRevisions = Dictionary(
+            uniqueKeysWithValues: snapshot.pendingReviewCards.map { ($0.dto.id, $0.localRevision) }
+        )
 
         let request = SyncRequestDTO(
             lastSyncSeq: snapshot.lastSyncSeq,
+            reviewCardsAfterSeq: snapshot.reviewCardsAfterSeq,
             tasks: snapshot.pendingTasks.map { SyncTaskUploadDTO(from: $0.dto) },
-            sessions: snapshot.pendingSessions.map { SyncSessionUploadDTO(from: $0.dto) }
+            sessions: snapshot.pendingSessions.map { SyncSessionUploadDTO(from: $0.dto) },
+            reviewCards: snapshot.pendingReviewCards.map(\.dto)
         )
 
         do {
@@ -107,6 +132,7 @@ public actor SyncEngine {
             let payload = SyncApplyPayload(
                 uploadedTaskRevisions: taskRevisions,
                 uploadedSessionRevisions: sessionRevisions,
+                uploadedReviewCardRevisions: reviewCardRevisions,
                 response: response
             )
             try await store.applySyncResult(payload)
@@ -118,6 +144,7 @@ public actor SyncEngine {
                 try await store.markSyncFailure(
                     taskRevisions: [:],
                     sessionRevisions: [:],
+                    reviewCardRevisions: [:],
                     message: msg,
                     isClientError: false
                 )
@@ -128,6 +155,7 @@ public actor SyncEngine {
                     try await store.markSyncFailure(
                         taskRevisions: [:],
                         sessionRevisions: [:],
+                        reviewCardRevisions: [:],
                         message: msg,
                         isClientError: false
                     )
@@ -142,10 +170,14 @@ public actor SyncEngine {
                     let failedSessions = entityType == "session"
                         ? sessionRevisions.filter { $0.key == failedId }
                         : [:]
-                    if !failedTasks.isEmpty || !failedSessions.isEmpty {
+                    let failedReviewCards = entityType == "reviewCard"
+                        ? reviewCardRevisions.filter { $0.key == failedId }
+                        : [:]
+                    if !failedTasks.isEmpty || !failedSessions.isEmpty || !failedReviewCards.isEmpty {
                         try await store.markSyncFailure(
                             taskRevisions: failedTasks,
                             sessionRevisions: failedSessions,
+                            reviewCardRevisions: failedReviewCards,
                             message: msg,
                             isClientError: true
                         )
@@ -153,6 +185,7 @@ public actor SyncEngine {
                         try await store.markSyncFailure(
                             taskRevisions: taskRevisions,
                             sessionRevisions: sessionRevisions,
+                            reviewCardRevisions: reviewCardRevisions,
                             message: msg,
                             isClientError: true
                         )
@@ -161,6 +194,7 @@ public actor SyncEngine {
                     try await store.markSyncFailure(
                         taskRevisions: taskRevisions,
                         sessionRevisions: sessionRevisions,
+                        reviewCardRevisions: reviewCardRevisions,
                         message: msg,
                         isClientError: true
                     )
@@ -170,6 +204,7 @@ public actor SyncEngine {
                 try await store.markSyncFailure(
                     taskRevisions: taskRevisions,
                     sessionRevisions: sessionRevisions,
+                    reviewCardRevisions: reviewCardRevisions,
                     message: msg,
                     isClientError: false
                 )
@@ -178,6 +213,7 @@ public actor SyncEngine {
                 try await store.markSyncFailure(
                     taskRevisions: taskRevisions,
                     sessionRevisions: sessionRevisions,
+                    reviewCardRevisions: reviewCardRevisions,
                     message: msg,
                     isClientError: false
                 )

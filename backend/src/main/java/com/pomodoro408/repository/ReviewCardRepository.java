@@ -34,6 +34,16 @@ public class ReviewCardRepository {
                 .param(id).query(MAPPER).optional();
     }
 
+    public long reviewStateSeq(String id) {
+        return jdbc.sql("SELECT review_state_seq FROM review_cards WHERE id = ?")
+                .param(id).query(Long.class).single();
+    }
+
+    public List<ReviewCardDto> findBySyncSeqRange(long afterSeq, long throughSeq) {
+        return jdbc.sql("SELECT * FROM review_cards WHERE sync_seq > ? AND sync_seq <= ? ORDER BY sync_seq ASC")
+                .params(afterSeq, throughSeq).query(MAPPER).list();
+    }
+
     public List<CardSummary> list(Subject subject, ReviewStatus status, int limit, int offset) {
         return jdbc.sql("""
                 SELECT id, source_session_id, subject, topic_tag, title, review_status,
@@ -54,19 +64,28 @@ public class ReviewCardRepository {
     }
 
     public void save(ReviewCardDto card) {
-        write(card, true);
+        write(card, true, card.syncSeq());
     }
 
     public void insert(ReviewCardDto card) {
-        write(card, false);
+        write(card, false, card.syncSeq());
     }
 
-    private void write(ReviewCardDto card, boolean update) {
+    private void insert(ReviewCardDto card, long reviewStateSeq) {
+        write(card, false, reviewStateSeq);
+    }
+
+    private void save(ReviewCardDto card, long reviewStateSeq) {
+        write(card, true, reviewStateSeq);
+    }
+
+    private void write(ReviewCardDto card, boolean update, long reviewStateSeq) {
         String sql = """
                 INSERT INTO review_cards
                 (id, source_session_id, subject, topic_tag, title, raw_note, review_html,
-                 review_status, review_count, last_reviewed_at, created_at, updated_at, sync_seq, deleted_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 review_status, review_count, last_reviewed_at, created_at, updated_at, sync_seq, deleted_at,
+                 review_state_seq)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """;
         if (update) {
             sql += """
@@ -75,7 +94,11 @@ public class ReviewCardRepository {
                  raw_note=excluded.raw_note, review_html=excluded.review_html,
                  review_status=excluded.review_status, review_count=excluded.review_count,
                  last_reviewed_at=excluded.last_reviewed_at, updated_at=excluded.updated_at,
-                 sync_seq=excluded.sync_seq, deleted_at=excluded.deleted_at
+                 sync_seq=excluded.sync_seq, deleted_at=excluded.deleted_at,
+                 review_state_seq=CASE WHEN review_cards.review_status IS NOT excluded.review_status
+                    OR review_cards.review_count IS NOT excluded.review_count
+                    OR review_cards.last_reviewed_at IS NOT excluded.last_reviewed_at
+                    THEN excluded.review_state_seq ELSE review_cards.review_state_seq END
                 WHERE review_cards.deleted_at IS NULL
                   AND review_cards.source_session_id IS excluded.source_session_id
                 """;
@@ -83,7 +106,7 @@ public class ReviewCardRepository {
         int changed = jdbc.sql(sql).params(card.id(), card.sourceSessionId(), card.subject().name(), card.topicTag(),
                 card.title(), card.rawNote(), card.reviewHtml(), card.reviewStatus().name(),
                 card.reviewCount(), card.lastReviewedAt(), card.createdAt(), card.updatedAt(),
-                card.syncSeq(), card.deletedAt()).update();
+                card.syncSeq(), card.deletedAt(), reviewStateSeq).update();
         if (changed != 1) {
             throw ApiException.idempotencyConflict("Review card conflict or tombstone");
         }
@@ -122,10 +145,12 @@ public class ReviewCardRepository {
                 session.reviewStatus() == null ? ReviewStatus.PENDING : session.reviewStatus(),
                 session.reviewCount(), session.lastReviewedAt(), session.createdAt(),
                 UtcTime.nowString(), sequence.nextSeq(), session.deletedAt());
+        long stateSeq = jdbc.sql("SELECT review_state_seq FROM study_sessions WHERE id = ?")
+                .param(session.id()).query(Long.class).single();
         if (card == null) {
-            insert(updated);
+            insert(updated, stateSeq);
         } else {
-            save(updated);
+            save(updated, stateSeq);
         }
     }
 

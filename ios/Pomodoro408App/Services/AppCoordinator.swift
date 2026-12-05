@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import os
 import Pomodoro408Core
 import SwiftData
 
@@ -18,7 +19,7 @@ enum AutoSyncBannerState: Equatable {
 }
 
 struct ReviewUndoSnapshot: Equatable {
-    let sessionId: String
+    let cardId: String
     let previousStatus: ReviewStatus?
     let previousCount: Int
     let previousLastReviewedAt: String?
@@ -47,6 +48,7 @@ final class AppCoordinator {
     private let syncStore: SwiftDataSyncStore
     private let syncEngine: SyncEngine
     private let liveActivityManager = LiveActivityManager()
+    private static let migrationLog = Logger(subsystem: "com.pomodoro408", category: "ReviewCardMigration")
 
     private static let lastSubjectKey = "pomodoro408.lastSubject"
     private static let lastTaskNameKey = "pomodoro408.lastTaskName"
@@ -59,7 +61,9 @@ final class AppCoordinator {
             let normalized = Self.normalizeServerURL(serverBaseURLString)
             if normalized != lastCommittedServerURL {
                 lastCommittedServerURL = normalized
-                syncStore.resetCursorForServerChange()
+                if let error = syncStore.resetCursorForServerChange() {
+                    lastStatusMessage = "重置同步游标失败：\(error)"
+                }
             }
         }
     }
@@ -95,7 +99,63 @@ final class AppCoordinator {
         self.lastCommittedServerURL = Self.normalizeServerURL(savedBaseURL)
         self.hasStoredToken = !KeychainTokenStore.loadToken().isEmpty
 
+        migrateLegacyReviewCards()
         loadAndReconcileActiveTimer()
+    }
+
+    private func migrateLegacyReviewCards() {
+        do {
+            let sessions = try modelContext.fetch(FetchDescriptor<LocalStudySession>())
+            let existingCards = try modelContext.fetch(FetchDescriptor<LocalReviewCard>())
+            var ids = Set(existingCards.map(\.id))
+            var sources = Set(existingCards.compactMap(\.sourceSessionId))
+            var migrated = 0
+            for session in sessions {
+                let hasHistory = session.hasReviewCard || session.reviewStatus != nil
+                    || session.reviewCount > 0 || session.lastReviewedAt != nil
+                guard hasHistory, !sources.contains(session.id) else { continue }
+                var cardId = session.id
+                if ids.contains(cardId) {
+                    cardId = UUID().uuidString.lowercased()
+                }
+                let alreadySynced = session.syncState == .SYNCED
+                let card = ReviewCardDTO(
+                    id: cardId,
+                    sourceSessionId: session.id,
+                    subject: session.subject,
+                    topicTag: session.topicTag,
+                    title: Self.reviewCardTitle(session.reviewDisplayTitle),
+                    rawNote: session.note,
+                    reviewHtml: session.reviewHtml,
+                    reviewStatus: session.reviewStatus ?? .PENDING,
+                    reviewCount: session.reviewCount,
+                    lastReviewedAt: session.lastReviewedAt,
+                    createdAt: session.createdAt,
+                    updatedAt: session.updatedAt,
+                    syncSeq: nil,
+                    deletedAt: session.deletedAt,
+                    reviewOnlyUpdate: !alreadySynced,
+                    reviewBaseSeq: session.syncSeq
+                )
+                let syncState: SyncState = alreadySynced ? .SYNCED : .PENDING
+                modelContext.insert(LocalReviewCard(dto: card, localRevision: 1, syncState: syncState))
+                ids.insert(cardId)
+                sources.insert(session.id)
+                migrated += 1
+            }
+            if migrated > 0 {
+                try modelContext.save()
+                Self.migrationLog.info("Migrated legacy review cards count=\(migrated, privacy: .public)")
+            }
+        } catch {
+            modelContext.rollback()
+            Self.migrationLog.error("Legacy review card migration failed: \(error.localizedDescription, privacy: .public)")
+            lastStatusMessage = "复习卡数据升级失败：\(error.localizedDescription)"
+        }
+    }
+
+    private static func reviewCardTitle(_ title: String) -> String {
+        String(String.UnicodeScalarView(title.unicodeScalars.prefix(120)))
     }
 
     @discardableResult
@@ -480,30 +540,32 @@ final class AppCoordinator {
         liveActivityManager.endAll(for: sid)
     }
 
-    /// Re-fetches the session by ID to avoid committing against stale or deleted references after swipe animations.
+    /// Re-fetches the card by ID to avoid committing against stale or deleted references after swipe animations.
     @discardableResult
-    func markSessionReviewed(id sessionId: String) -> ReviewUndoSnapshot? {
+    func markReviewCardReviewed(id cardId: String) -> ReviewUndoSnapshot? {
         do {
-            let desc = FetchDescriptor<LocalStudySession>(
-                predicate: #Predicate { $0.id == sessionId && $0.deletedAt == nil }
+            let desc = FetchDescriptor<LocalReviewCard>(
+                predicate: #Predicate { $0.id == cardId && $0.deletedAt == nil }
             )
-            guard let session = try modelContext.fetch(desc).first,
-                  session.reviewStatus != .REVIEWED else {
+            guard let card = try modelContext.fetch(desc).first,
+                  card.reviewStatus != .REVIEWED else {
                 return nil
             }
             let snapshot = ReviewUndoSnapshot(
-                sessionId: session.id,
-                previousStatus: session.reviewStatus,
-                previousCount: session.reviewCount,
-                previousLastReviewedAt: session.lastReviewedAt
+                cardId: card.id,
+                previousStatus: card.reviewStatus,
+                previousCount: card.reviewCount,
+                previousLastReviewedAt: card.lastReviewedAt
             )
             let now = try UtcTimestamp.format(Date())
-            session.reviewStatus = .REVIEWED
-            session.reviewCount += 1
-            session.lastReviewedAt = now
-            session.updatedAt = now
-            session.localRevision += 1
-            session.syncState = .PENDING
+            card.reviewStatus = .REVIEWED
+            card.reviewCount += 1
+            card.lastReviewedAt = now
+            card.updatedAt = now
+            card.reviewOnlyUpdate = true
+            card.reviewBaseSeq = card.syncSeq ?? card.reviewBaseSeq
+            card.localRevision += 1
+            card.syncState = .PENDING
             try modelContext.save()
             triggerAutoSync()
             return snapshot
@@ -515,20 +577,22 @@ final class AppCoordinator {
     }
 
     @discardableResult
-    func restoreSessionReview(_ snapshot: ReviewUndoSnapshot) -> Bool {
-        let sid = snapshot.sessionId
+    func restoreReviewCard(_ snapshot: ReviewUndoSnapshot) -> Bool {
+        let cardId = snapshot.cardId
         do {
-            let desc = FetchDescriptor<LocalStudySession>(
-                predicate: #Predicate { $0.id == sid && $0.deletedAt == nil }
+            let desc = FetchDescriptor<LocalReviewCard>(
+                predicate: #Predicate { $0.id == cardId && $0.deletedAt == nil }
             )
-            guard let session = try modelContext.fetch(desc).first else { return false }
+            guard let card = try modelContext.fetch(desc).first else { return false }
             let now = try UtcTimestamp.format(Date())
-            session.reviewStatus = snapshot.previousStatus ?? .PENDING
-            session.reviewCount = max(0, snapshot.previousCount)
-            session.lastReviewedAt = snapshot.previousLastReviewedAt
-            session.updatedAt = now
-            session.localRevision += 1
-            session.syncState = .PENDING
+            card.reviewStatus = snapshot.previousStatus ?? .PENDING
+            card.reviewCount = max(0, snapshot.previousCount)
+            card.lastReviewedAt = snapshot.previousLastReviewedAt
+            card.updatedAt = now
+            card.reviewOnlyUpdate = true
+            card.reviewBaseSeq = card.syncSeq ?? card.reviewBaseSeq
+            card.localRevision += 1
+            card.syncState = .PENDING
             try modelContext.save()
             triggerAutoSync()
             return true
@@ -539,20 +603,21 @@ final class AppCoordinator {
         }
     }
 
-    func resetSessionReview(_ session: LocalStudySession) {
-        resetAllReviewedSessions([session])
+    func resetReviewCard(_ card: LocalReviewCard) {
+        resetAllReviewedCards([card])
     }
 
-    /// Resets one or many sessions back to PENDING in a single atomic SwiftData save + single sync trigger.
-    func resetAllReviewedSessions(_ sessions: [LocalStudySession]) {
-        guard !sessions.isEmpty else { return }
+    func resetAllReviewedCards(_ cards: [LocalReviewCard]) {
+        guard !cards.isEmpty else { return }
         do {
             let now = try UtcTimestamp.format(Date())
-            for session in sessions where session.deletedAt == nil {
-                session.reviewStatus = .PENDING
-                session.updatedAt = now
-                session.localRevision += 1
-                session.syncState = .PENDING
+            for card in cards where card.deletedAt == nil {
+                card.reviewStatus = .PENDING
+                card.updatedAt = now
+                card.reviewOnlyUpdate = true
+                card.reviewBaseSeq = card.syncSeq ?? card.reviewBaseSeq
+                card.localRevision += 1
+                card.syncState = .PENDING
             }
             try modelContext.save()
             triggerAutoSync()

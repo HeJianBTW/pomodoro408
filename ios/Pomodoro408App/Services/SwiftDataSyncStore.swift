@@ -13,17 +13,36 @@ final class SwiftDataSyncStore: SyncLocalStore {
     }
 
     /// Invalidates any in-flight sync run and resets the sync cursor (used when switching server URLs).
-    func resetCursorForServerChange() {
+    func resetCursorForServerChange() -> String? {
         generation += 1
         do {
             if let meta = try fetchMetadata() {
                 meta.lastSyncSeq = 0
+                meta.reviewCardsAfterSeq = 0
                 meta.lastSyncAt = nil
                 meta.lastError = nil
-                try modelContext.save()
             }
+            let pending = SyncState.PENDING.rawValue
+            let sessions = try modelContext.fetch(FetchDescriptor<LocalStudySession>(
+                predicate: #Predicate { $0.syncStateRaw == pending }
+            ))
+            for session in sessions {
+                session.syncSeq = nil
+                session.localRevision += 1
+            }
+            let cards = try modelContext.fetch(FetchDescriptor<LocalReviewCard>())
+            for card in cards {
+                card.syncSeq = nil
+                card.reviewBaseSeq = nil
+                if card.syncState == .PENDING {
+                    card.localRevision += 1
+                }
+            }
+            try modelContext.save()
+            return nil
         } catch {
             modelContext.rollback()
+            return error.localizedDescription
         }
     }
 
@@ -45,11 +64,19 @@ final class SwiftDataSyncStore: SyncLocalStore {
         let pendingSessions = try modelContext.fetch(sessionDescriptor).map {
             PendingSessionSnapshot(dto: $0.toDTO(), localRevision: $0.localRevision)
         }
+        let cardDescriptor = FetchDescriptor<LocalReviewCard>(
+            predicate: #Predicate { $0.syncStateRaw == pendingRaw }
+        )
+        let pendingReviewCards = try modelContext.fetch(cardDescriptor).map {
+            PendingReviewCardSnapshot(dto: $0.toDTO(), localRevision: $0.localRevision)
+        }
 
         return LocalSyncSnapshot(
             lastSyncSeq: meta?.lastSyncSeq ?? 0,
             pendingTasks: pendingTasks,
-            pendingSessions: pendingSessions
+            pendingSessions: pendingSessions,
+            reviewCardsAfterSeq: meta?.reviewCardsAfterSeq ?? 0,
+            pendingReviewCards: pendingReviewCards
         )
     }
 
@@ -62,6 +89,8 @@ final class SwiftDataSyncStore: SyncLocalStore {
         // Fetch ONLY the rows touched by this sync response or accepted upload batch (O(K) instead of O(N) full-table scan).
         let neededTaskIds = Set(payload.response.tasks.map(\.id)).union(payload.uploadedTaskRevisions.keys)
         let neededSessionIds = Set(payload.response.sessions.map(\.id)).union(payload.uploadedSessionRevisions.keys)
+        let neededReviewCardIds = Set(payload.response.reviewCards.map(\.id))
+            .union(payload.uploadedReviewCardRevisions.keys)
 
         let matchedTasks: [LocalStudyTask] = neededTaskIds.isEmpty
             ? []
@@ -72,6 +101,11 @@ final class SwiftDataSyncStore: SyncLocalStore {
             ? []
             : try modelContext.fetch(FetchDescriptor<LocalStudySession>(
                 predicate: #Predicate { neededSessionIds.contains($0.id) }
+            ))
+        let matchedReviewCards: [LocalReviewCard] = neededReviewCardIds.isEmpty
+            ? []
+            : try modelContext.fetch(FetchDescriptor<LocalReviewCard>(
+                predicate: #Predicate { neededReviewCardIds.contains($0.id) }
             ))
 
         do {
@@ -136,7 +170,57 @@ final class SwiftDataSyncStore: SyncLocalStore {
                 }
             }
 
+            var cardById = Dictionary(uniqueKeysWithValues: matchedReviewCards.map { ($0.id, $0) })
+            for serverCard in payload.response.reviewCards {
+                var existing = cardById[serverCard.id]
+                if existing == nil, let sourceId = serverCard.sourceSessionId {
+                    let sourceDescriptor = FetchDescriptor<LocalReviewCard>(
+                        predicate: #Predicate { $0.sourceSessionId == sourceId }
+                    )
+                    existing = try modelContext.fetch(sourceDescriptor).first
+                }
+                if let existing {
+                    if serverCard.deletedAt == nil, existing.syncState == .PENDING {
+                        let uploadedRev = payload.uploadedReviewCardRevisions[existing.id]
+                        if uploadedRev == nil || existing.localRevision > uploadedRev! {
+                            if let uploadedRev,
+                               existing.localRevision > uploadedRev,
+                               payload.response.acceptedReviewCardIds.contains(serverCard.id) {
+                                existing.syncSeq = serverCard.syncSeq
+                                existing.reviewBaseSeq = serverCard.syncSeq
+                            }
+                            continue
+                        }
+                    }
+                    if existing.id != serverCard.id {
+                        modelContext.delete(existing)
+                        cardById.removeValue(forKey: existing.id)
+                        let inserted = LocalReviewCard(dto: serverCard, localRevision: existing.localRevision,
+                                                       syncState: .SYNCED)
+                        modelContext.insert(inserted)
+                        cardById[serverCard.id] = inserted
+                    } else {
+                        existing.apply(from: serverCard)
+                        existing.syncState = .SYNCED
+                    }
+                } else {
+                    let inserted = LocalReviewCard(dto: serverCard, localRevision: 1, syncState: .SYNCED)
+                    modelContext.insert(inserted)
+                    cardById[serverCard.id] = inserted
+                }
+            }
+
+            for (id, uploadedRev) in payload.uploadedReviewCardRevisions {
+                guard let local = cardById[id], local.localRevision == uploadedRev else { continue }
+                if payload.response.acceptedReviewCardIds.contains(id) {
+                    local.syncState = .SYNCED
+                }
+            }
+
             meta.lastSyncSeq = max(meta.lastSyncSeq, payload.response.latestSyncSeq)
+            if payload.response.reviewCardsFieldPresent {
+                meta.reviewCardsAfterSeq = max(meta.reviewCardsAfterSeq ?? 0, payload.response.latestSyncSeq)
+            }
             meta.lastSyncAt = payload.response.serverTime
             meta.lastError = nil
             try modelContext.save()
@@ -149,6 +233,7 @@ final class SwiftDataSyncStore: SyncLocalStore {
     func markSyncFailure(
         taskRevisions: [String: Int],
         sessionRevisions: [String: Int],
+        reviewCardRevisions: [String: Int],
         message: String,
         isClientError: Bool
     ) async throws {
@@ -157,6 +242,7 @@ final class SwiftDataSyncStore: SyncLocalStore {
         let existingMeta = try fetchMetadata()
         let taskIds = Set(taskRevisions.keys)
         let sessionIds = Set(sessionRevisions.keys)
+        let reviewCardIds = Set(reviewCardRevisions.keys)
 
         let matchedTasks: [LocalStudyTask] = (isClientError && !taskIds.isEmpty)
             ? try modelContext.fetch(FetchDescriptor<LocalStudyTask>(
@@ -166,6 +252,11 @@ final class SwiftDataSyncStore: SyncLocalStore {
         let matchedSessions: [LocalStudySession] = (isClientError && !sessionIds.isEmpty)
             ? try modelContext.fetch(FetchDescriptor<LocalStudySession>(
                 predicate: #Predicate { sessionIds.contains($0.id) }
+            ))
+            : []
+        let matchedReviewCards: [LocalReviewCard] = (isClientError && !reviewCardIds.isEmpty)
+            ? try modelContext.fetch(FetchDescriptor<LocalReviewCard>(
+                predicate: #Predicate { reviewCardIds.contains($0.id) }
             ))
             : []
 
@@ -188,6 +279,11 @@ final class SwiftDataSyncStore: SyncLocalStore {
                 for session in matchedSessions {
                     if let rev = sessionRevisions[session.id], session.localRevision == rev {
                         session.syncState = .FAILED
+                    }
+                }
+                for card in matchedReviewCards {
+                    if let rev = reviewCardRevisions[card.id], card.localRevision == rev {
+                        card.syncState = .FAILED
                     }
                 }
             }

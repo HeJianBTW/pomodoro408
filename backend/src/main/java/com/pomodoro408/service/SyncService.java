@@ -3,6 +3,7 @@ package com.pomodoro408.service;
 import com.pomodoro408.api.ApiException;
 import com.pomodoro408.api.ErrorCode;
 import com.pomodoro408.domain.DomainValidator;
+import com.pomodoro408.domain.ReviewCardDto;
 import com.pomodoro408.domain.ReviewStatus;
 import com.pomodoro408.domain.SessionMode;
 import com.pomodoro408.domain.SessionSource;
@@ -15,6 +16,7 @@ import com.pomodoro408.domain.TaskStatus;
 import com.pomodoro408.domain.UtcTime;
 import com.pomodoro408.repository.StudySessionRepository;
 import com.pomodoro408.repository.StudyTaskRepository;
+import com.pomodoro408.repository.ReviewCardRepository;
 import com.pomodoro408.repository.SyncSequenceRepository;
 import java.time.Duration;
 import java.time.Instant;
@@ -39,18 +41,24 @@ public class SyncService {
     private final SyncSequenceRepository syncSequenceRepository;
     private final StudyTaskService taskService;
     private final StudySessionService sessionService;
+    private final ReviewCardRepository reviewCardRepository;
+    private final ReviewCardService reviewCardService;
 
     public SyncService(
             StudyTaskRepository taskRepository,
             StudySessionRepository sessionRepository,
             SyncSequenceRepository syncSequenceRepository,
             StudyTaskService taskService,
-            StudySessionService sessionService) {
+            StudySessionService sessionService,
+            ReviewCardRepository reviewCardRepository,
+            ReviewCardService reviewCardService) {
         this.taskRepository = taskRepository;
         this.sessionRepository = sessionRepository;
         this.syncSequenceRepository = syncSequenceRepository;
         this.taskService = taskService;
         this.sessionService = sessionService;
+        this.reviewCardRepository = reviewCardRepository;
+        this.reviewCardService = reviewCardService;
     }
 
     @Transactional
@@ -61,6 +69,12 @@ public class SyncService {
         long lastSyncSeq = request.lastSyncSeq();
         List<SyncTaskItem> incomingTasks = request.tasks() == null ? List.of() : request.tasks();
         List<SyncSessionItem> incomingSessions = request.sessions() == null ? List.of() : request.sessions();
+        List<SyncReviewCardItem> incomingReviewCards = request.reviewCards() == null ? List.of() : request.reviewCards();
+        boolean reviewCardSyncEnabled = request.reviewCardsAfterSeq() != null;
+        long reviewCardsAfterSeq = reviewCardSyncEnabled ? request.reviewCardsAfterSeq() : 0;
+        if (reviewCardSyncEnabled && (reviewCardsAfterSeq < 0 || reviewCardsAfterSeq > lastSyncSeq)) {
+            throw ApiException.validation("reviewCardsAfterSeq must be between 0 and lastSyncSeq");
+        }
 
         Instant serverNow = Instant.now();
         String serverTime = UtcTime.format(serverNow);
@@ -73,6 +87,10 @@ public class SyncService {
         List<StudySessionDto> validatedSessions = new ArrayList<>(incomingSessions.size());
         for (SyncSessionItem item : incomingSessions) {
             validatedSessions.add(validateSessionItem(item, maxAllowedUpdatedAt, serverTime));
+        }
+        List<ReviewCardDto> validatedReviewCards = new ArrayList<>(incomingReviewCards.size());
+        for (SyncReviewCardItem item : incomingReviewCards) {
+            validatedReviewCards.add(validateReviewCardItem(item, maxAllowedUpdatedAt, serverTime));
         }
 
         List<String> acceptedTaskIds = new ArrayList<>();
@@ -93,6 +111,34 @@ public class SyncService {
                     appliedSeq == null ? 0 : appliedSeq);
         }
 
+        List<String> acceptedReviewCardIds = new ArrayList<>();
+        Map<String, ReviewCardDto> conflictReviewCards = new LinkedHashMap<>();
+        Map<String, ReviewCardDto> authoritativeReviewCards = new LinkedHashMap<>();
+        for (int index = 0; index < validatedReviewCards.size(); index++) {
+            SyncReviewCardItem item = incomingReviewCards.get(index);
+            Long itemSeq = item.syncSeq();
+            ReviewCardDto card = validatedReviewCards.get(index);
+            if (itemSeq != null && (itemSeq < 0 || itemSeq > lastSyncSeq)) {
+                throw ApiException.syncItemError("reviewCard", card.id(),
+                        "syncSeq must be between 0 and lastSyncSeq");
+            }
+            Long reviewBaseSeq = item.reviewBaseSeq();
+            if (reviewBaseSeq != null && (reviewBaseSeq < 0 || reviewBaseSeq > lastSyncSeq)) {
+                throw ApiException.syncItemError("reviewCard", card.id(),
+                        "reviewBaseSeq must be between 0 and lastSyncSeq");
+            }
+            ReviewCardService.SyncResult result = reviewCardService.sync(card,
+                    Boolean.TRUE.equals(item.reviewOnlyUpdate()), reviewBaseSeq);
+            if (result.accepted()) {
+                acceptedReviewCardIds.add(card.id());
+            } else {
+                conflictReviewCards.put(result.card().id(), result.card());
+            }
+            if (result.includeAuthoritative()) {
+                authoritativeReviewCards.put(result.card().id(), result.card());
+            }
+        }
+
         long latestSyncSeq = syncSequenceRepository.currentSeq();
         Map<String, StudyTaskRow> responseTaskRows = new LinkedHashMap<>();
         for (StudyTaskRow row : taskRepository.findBySyncSeqRange(lastSyncSeq, latestSyncSeq)) {
@@ -110,17 +156,32 @@ public class SyncService {
             responseSessions.putIfAbsent(entry.getKey(), entry.getValue());
         }
 
+        Map<String, ReviewCardDto> responseReviewCards = new LinkedHashMap<>();
+        if (reviewCardSyncEnabled) {
+            for (ReviewCardDto row : reviewCardRepository.findBySyncSeqRange(reviewCardsAfterSeq, latestSyncSeq)) {
+                responseReviewCards.put(row.id(), row);
+            }
+        }
+        for (Map.Entry<String, ReviewCardDto> entry : conflictReviewCards.entrySet()) {
+            responseReviewCards.putIfAbsent(entry.getKey(), entry.getValue());
+        }
+        for (Map.Entry<String, ReviewCardDto> entry : authoritativeReviewCards.entrySet()) {
+            responseReviewCards.putIfAbsent(entry.getKey(), entry.getValue());
+        }
+
         List<StudyTaskDto> enrichedTasks =
                 taskService.enrichWithPomodoroCounts(new ArrayList<>(responseTaskRows.values()));
 
         log.info(
-                "Sync completed lastSyncSeq={} latestSyncSeq={} acceptedTasks={} acceptedSessions={} deltaTasks={} deltaSessions={}",
+                "Sync completed lastSyncSeq={} latestSyncSeq={} acceptedTasks={} acceptedSessions={} acceptedReviewCards={} deltaTasks={} deltaSessions={} deltaReviewCards={}",
                 lastSyncSeq,
                 latestSyncSeq,
                 acceptedTaskIds.size(),
                 acceptedSessionIds.size(),
+                acceptedReviewCardIds.size(),
                 enrichedTasks.size(),
-                responseSessions.size());
+                responseSessions.size(),
+                responseReviewCards.size());
 
         return new SyncResponse(
                 latestSyncSeq,
@@ -128,7 +189,9 @@ public class SyncService {
                 acceptedTaskIds,
                 acceptedSessionIds,
                 enrichedTasks,
-                new ArrayList<>(responseSessions.values()));
+                new ArrayList<>(responseSessions.values()),
+                acceptedReviewCardIds,
+                new ArrayList<>(responseReviewCards.values()));
     }
 
     private void processTask(
@@ -391,6 +454,41 @@ public class SyncService {
         }
     }
 
+    private ReviewCardDto validateReviewCardItem(
+            SyncReviewCardItem item, Instant maxAllowedUpdatedAt, String serverTime) {
+        if (item == null) {
+            throw ApiException.syncItemError("reviewCard", "", "Review card item must not be null");
+        }
+        String rawId = item.id() == null ? "" : item.id();
+        try {
+            String id = DomainValidator.requireUuid(item.id(), "id");
+            String sourceSessionId = DomainValidator.optionalUuid(item.sourceSessionId(), "sourceSessionId");
+            if (item.subject() == null || item.reviewStatus() == null) {
+                throw ApiException.validation("subject and reviewStatus are required");
+            }
+            String topicTag = DomainValidator.optionalText(item.topicTag(), "topicTag", 64);
+            String title = DomainValidator.requireText(item.title(), "title", 1, 120);
+            String reviewHtml = DomainValidator.optionalBoundedUtf8(
+                    item.reviewHtml(), "reviewHtml", DomainValidator.MAX_REVIEW_HTML_BYTES);
+            if (item.reviewCount() == null || item.reviewCount() < 0) {
+                throw ApiException.validation("reviewCount must be >= 0");
+            }
+            Instant createdAt = DomainValidator.parseUtc(item.createdAt(), "createdAt");
+            Instant updatedAt = DomainValidator.parseUtc(item.updatedAt(), "updatedAt");
+            String deletedAt = item.deletedAt() == null ? null
+                    : UtcTime.format(DomainValidator.parseUtc(item.deletedAt(), "deletedAt"));
+            String lastReviewedAt = item.lastReviewedAt() == null ? null
+                    : UtcTime.format(DomainValidator.parseUtc(item.lastReviewedAt(), "lastReviewedAt"));
+            checkClockSkew("reviewCard", id, updatedAt, maxAllowedUpdatedAt, serverTime);
+            return new ReviewCardDto(id, sourceSessionId, item.subject(), topicTag, title, item.rawNote(),
+                    reviewHtml, item.reviewStatus(), item.reviewCount(), lastReviewedAt,
+                    UtcTime.format(createdAt), UtcTime.format(updatedAt),
+                    item.syncSeq() == null ? -1L : item.syncSeq(), deletedAt);
+        } catch (ApiException ex) {
+            throw rethrowSyncValidation("reviewCard", rawId, ex);
+        }
+    }
+
     private static void checkClockSkew(
             String entityType, String id, Instant updatedAt, Instant maxAllowedUpdatedAt, String serverTime) {
         if (updatedAt.isAfter(maxAllowedUpdatedAt)) {
@@ -411,7 +509,12 @@ public class SyncService {
         return ApiException.syncItemError(entityType, rawId, ex.getMessage());
     }
 
-    public record SyncRequest(Long lastSyncSeq, List<SyncTaskItem> tasks, List<SyncSessionItem> sessions) {}
+    public record SyncRequest(Long lastSyncSeq, List<SyncTaskItem> tasks, List<SyncSessionItem> sessions,
+            Long reviewCardsAfterSeq, List<SyncReviewCardItem> reviewCards) {
+        public SyncRequest(Long lastSyncSeq, List<SyncTaskItem> tasks, List<SyncSessionItem> sessions) {
+            this(lastSyncSeq, tasks, sessions, null, List.of());
+        }
+    }
 
     public record SyncTaskItem(
             String id,
@@ -449,11 +552,31 @@ public class SyncService {
             Integer reviewCount,
             String lastReviewedAt, Long syncSeq) {}
 
+    public record SyncReviewCardItem(
+            String id,
+            String sourceSessionId,
+            Subject subject,
+            String topicTag,
+            String title,
+            String rawNote,
+            String reviewHtml,
+            ReviewStatus reviewStatus,
+            Integer reviewCount,
+            String lastReviewedAt,
+            String createdAt,
+            String updatedAt,
+            Long syncSeq,
+            String deletedAt,
+            Boolean reviewOnlyUpdate,
+            Long reviewBaseSeq) {}
+
     public record SyncResponse(
             long latestSyncSeq,
             String serverTime,
             List<String> acceptedTaskIds,
             List<String> acceptedSessionIds,
             List<StudyTaskDto> tasks,
-            List<StudySessionDto> sessions) {}
+            List<StudySessionDto> sessions,
+            List<String> acceptedReviewCardIds,
+            List<ReviewCardDto> reviewCards) {}
 }

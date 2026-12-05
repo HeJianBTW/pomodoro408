@@ -51,6 +51,7 @@ class T09ReviewCardMigrationTest {
                 assertThat(row.getInt("review_count")).isEqualTo(3);
                 assertThat(row.getString("last_reviewed_at")).isEqualTo("2026-12-02T00:00:00.000Z");
                 assertThat(row.getLong("sync_seq")).isEqualTo(10);
+                assertThat(row.getLong("review_state_seq")).isEqualTo(2);
             }
             try (var row = statement.executeQuery("SELECT deleted_at, sync_seq FROM review_cards WHERE id = 'deleted'")) {
                 assertThat(row.next()).isTrue();
@@ -107,6 +108,42 @@ class T09ReviewCardMigrationTest {
             assertThat(rows.getString("id")).isEqualTo("time");
             assertThat(rows.getString("last_reviewed_at")).isEqualTo("2026-12-02T00:00:00.000Z");
             assertThat(rows.next()).isFalse();
+        }
+    }
+
+    @Test
+    void v7KeepsLinkedCardBaselineAtItsOwnVersionAfterLegacyRestMirror() throws Exception {
+        String url = "jdbc:sqlite:" + directory.resolve("v7-legacy-rest.db");
+        Flyway.configure().dataSource(url, null, null).target("6").load().migrate();
+        try (var connection = DriverManager.getConnection(url);
+             var statement = connection.createStatement()) {
+            statement.execute("""
+                    INSERT INTO study_sessions
+                    (id, subject, mode, status, planned_minutes, actual_seconds, started_at, ended_at,
+                     source, created_at, updated_at, sync_seq, review_html, review_status, review_count,
+                     review_state_seq)
+                    VALUES ('linked', 'CN', 'MANUAL', 'COMPLETED', 1, 60,
+                     '2026-12-01T00:00:00.000Z', '2026-12-01T00:01:00.000Z', 'MCP',
+                     '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z', 9,
+                     '<p>body</p>', 'REVIEWED', 1, 11)
+                    """);
+            statement.execute("""
+                    INSERT INTO review_cards
+                    (id, source_session_id, subject, title, review_html, review_status, review_count,
+                     created_at, updated_at, sync_seq)
+                    VALUES ('linked', 'linked', 'CN', 'CN', '<p>body</p>', 'REVIEWED', 1,
+                     '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z', 10)
+                    """);
+        }
+
+        Flyway.configure().dataSource(url, null, null).load().migrate();
+
+        try (var connection = DriverManager.getConnection(url);
+             var statement = connection.createStatement();
+             var row = statement.executeQuery("SELECT sync_seq, review_state_seq FROM review_cards WHERE id = 'linked'")) {
+            assertThat(row.next()).isTrue();
+            assertThat(row.getLong("sync_seq")).isEqualTo(10);
+            assertThat(row.getLong("review_state_seq")).isEqualTo(10);
         }
     }
 

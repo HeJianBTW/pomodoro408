@@ -3,12 +3,36 @@ import UIKit
 import WebKit
 
 struct ReviewHtmlWebView: UIViewRepresentable {
-    let documentId: String
+    enum LoadState: Equatable {
+        case loading
+        case ready
+        case failed
+    }
+
+    let documentId: String?
     let html: String
     let colorScheme: ColorScheme
     var topContentInset: CGFloat = 0
-    var isSwiping: Bool = false
+    var isActive = true
+    var cornerRadius: CGFloat = 0
+    var isScrollEnabled = true
     var onScrollImmersionChanged: ((Bool) -> Void)? = nil
+    var onLoadStateChanged: ((String, LoadState) -> Void)? = nil
+
+    static func loadKey(documentId: String, colorScheme: ColorScheme) -> String {
+        "\(colorScheme == .dark ? "d" : "l")::\(documentId)"
+    }
+
+    /// Content-addressed document identifier: reloads deterministically on any 1-byte HTML edit
+    /// without spuriously reloading/jumping to top when sync metadata (syncSeq/updatedAt) changes.
+    static func documentId(contentId: String, html: String) -> String {
+        var hash: UInt64 = 0xcbf29ce484222325
+        for byte in html.utf8 {
+            hash ^= UInt64(byte)
+            hash &*= 0x100000001b3
+        }
+        return "\(contentId)::\(html.utf8.count)::\(String(hash, radix: 16))"
+    }
 
     func makeCoordinator() -> Coordinator {
         Coordinator(onScrollImmersionChanged: onScrollImmersionChanged)
@@ -17,7 +41,8 @@ struct ReviewHtmlWebView: UIViewRepresentable {
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.allowsInlineMediaPlayback = true
-        let webView = WKWebView(frame: .zero, configuration: config)
+        let webView = TabBarAwareWKWebView(frame: .zero, configuration: config)
+        webView.tracksTabBarScrollEdge = isActive
         webView.navigationDelegate = context.coordinator
         webView.scrollView.delegate = context.coordinator
         webView.isOpaque = true
@@ -36,17 +61,30 @@ struct ReviewHtmlWebView: UIViewRepresentable {
     }
 
     func updateUIView(_ webView: WKWebView, context: Context) {
-        context.coordinator.onScrollImmersionChanged = onScrollImmersionChanged
+        let coordinator = context.coordinator
+        coordinator.onScrollImmersionChanged = onScrollImmersionChanged
+        coordinator.onLoadStateChanged = onLoadStateChanged
 
-        // Flip CALayer cornerRadius as a boolean state (once at drag start/end) instead of per-frame SwiftUI clipShape offscreen passes.
-        let targetRadius: CGFloat = isSwiping ? 28 : 0
-        if webView.layer.cornerRadius != targetRadius {
-            webView.layer.cornerRadius = targetRadius
+        if let awareWebView = webView as? TabBarAwareWKWebView {
+            awareWebView.tracksTabBarScrollEdge = isActive
+            if isActive {
+                awareWebView.bindToTabBarIfNeeded()
+            }
         }
-        // Freeze vertical WebView bounce while actively swiping horizontally so the two gestures never fight.
-        if webView.scrollView.isScrollEnabled == isSwiping {
-            webView.scrollView.isScrollEnabled = !isSwiping
+
+        if webView.layer.cornerRadius != cornerRadius {
+            webView.layer.cornerRadius = cornerRadius
         }
+        if webView.scrollView.isScrollEnabled != isScrollEnabled {
+            webView.scrollView.isScrollEnabled = isScrollEnabled
+        }
+
+        if coordinator.wasActive && !isActive {
+            // A deferred document may stay in this slot. Preload it at the top for its next turn.
+            coordinator.resetScrollTracking()
+            webView.scrollView.setContentOffset(CGPoint(x: 0, y: -topContentInset), animated: false)
+        }
+        coordinator.wasActive = isActive
 
         if abs(webView.scrollView.contentInset.top - topContentInset) > 0.5 {
             let wasAtTop = webView.scrollView.contentOffset.y <= -webView.scrollView.contentInset.top + 4
@@ -57,20 +95,25 @@ struct ReviewHtmlWebView: UIViewRepresentable {
             }
         }
 
-        if context.coordinator.lastColorScheme != colorScheme {
-            context.coordinator.lastColorScheme = colorScheme
+        if coordinator.lastColorScheme != colorScheme {
+            coordinator.lastColorScheme = colorScheme
             applyBackground(to: webView, scheme: colorScheme)
         }
 
-        let key = "\(colorScheme == .dark ? "d" : "l")::\(documentId)"
-        guard context.coordinator.lastLoadedKey != key else { return }
+        guard let documentId else { return }
+        let key = Self.loadKey(documentId: documentId, colorScheme: colorScheme)
+        guard coordinator.lastLoadedKey != key else { return }
 
         let prepared = Self.prepareHtml(html, colorScheme: colorScheme)
-        context.coordinator.lastLoadedKey = key
-        context.coordinator.lastPreparedHtml = prepared
-        context.coordinator.resetScrollTracking()
+        coordinator.resetScrollTracking()
         webView.scrollView.setContentOffset(CGPoint(x: 0, y: -topContentInset), animated: false)
-        webView.loadHTMLString(prepared, baseURL: nil)
+        coordinator.load(prepared, key: key, in: webView)
+    }
+
+    static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
+        if let awareWebView = webView as? TabBarAwareWKWebView {
+            awareWebView.unbindFromTabBarIfOwned()
+        }
     }
 
     private func applyBackground(to webView: WKWebView, scheme: ColorScheme) {
@@ -146,10 +189,13 @@ struct ReviewHtmlWebView: UIViewRepresentable {
     }
 
     final class Coordinator: NSObject, WKNavigationDelegate, UIScrollViewDelegate {
-        var lastLoadedKey: String?
+        private(set) var lastLoadedKey: String?
         var lastColorScheme: ColorScheme?
-        var lastPreparedHtml: String?
+        var wasActive = false
         var onScrollImmersionChanged: ((Bool) -> Void)?
+        var onLoadStateChanged: ((String, LoadState) -> Void)?
+        private var lastPreparedDocument: (key: String, html: String)?
+        private var navigation: WKNavigation?
         private var lastOffsetY: CGFloat = 0
         private var isImmersive = false
 
@@ -161,14 +207,14 @@ struct ReviewHtmlWebView: UIViewRepresentable {
             lastOffsetY = 0
             if isImmersive {
                 isImmersive = false
-                let cb = onScrollImmersionChanged
-                DispatchQueue.main.async {
-                    cb?(false)
+                DispatchQueue.main.async { [weak self] in
+                    self?.onScrollImmersionChanged?(false)
                 }
             }
         }
 
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
+            guard scrollView.isScrollEnabled, let onScrollImmersionChanged else { return }
             let y = scrollView.contentOffset.y + scrollView.contentInset.top
             let delta = y - lastOffsetY
             lastOffsetY = y
@@ -176,17 +222,17 @@ struct ReviewHtmlWebView: UIViewRepresentable {
             if y <= 16 {
                 if isImmersive {
                     isImmersive = false
-                    onScrollImmersionChanged?(false)
+                    onScrollImmersionChanged(false)
                 }
                 return
             }
 
             if delta > 8, y > 36, !isImmersive {
                 isImmersive = true
-                onScrollImmersionChanged?(true)
+                onScrollImmersionChanged(true)
             } else if delta < -12, isImmersive {
                 isImmersive = false
-                onScrollImmersionChanged?(false)
+                onScrollImmersionChanged(false)
             }
         }
 
@@ -207,31 +253,147 @@ struct ReviewHtmlWebView: UIViewRepresentable {
             decisionHandler(.allow)
         }
 
+        private var recoveryRetriesByKey: [String: Int] = [:]
+
+        func load(_ html: String, key: String, in webView: WKWebView, recovering: Bool = false) {
+            if !recovering {
+                recoveryRetriesByKey[key] = 0
+            }
+            lastLoadedKey = key
+            lastPreparedDocument = (key, html)
+            navigation = webView.loadHTMLString(html, baseURL: nil)
+            let startedNavigation = navigation
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.lastLoadedKey == key, self.navigation === startedNavigation else { return }
+                if startedNavigation == nil {
+                    self.lastLoadedKey = nil
+                    self.onLoadStateChanged?(key, .failed)
+                } else {
+                    self.onLoadStateChanged?(key, .loading)
+                }
+            }
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            finish(navigation, state: .ready)
+        }
+
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
-            lastLoadedKey = nil
+            finish(navigation, state: .failed)
         }
 
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
-            lastLoadedKey = nil
+            finish(navigation, state: .failed)
+        }
+
+        private func finish(_ navigation: WKNavigation?, state: LoadState) {
+            // Ignore cancellation callbacks from a superseded load.
+            guard let navigation, self.navigation === navigation, let key = lastLoadedKey else { return }
+            self.navigation = nil
+            if state == .failed {
+                lastLoadedKey = nil
+            }
+            onLoadStateChanged?(key, state)
         }
 
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-            // Auto-recover if iOS jettisons the WebKit content process under memory pressure.
-            if let html = lastPreparedHtml {
-                webView.loadHTMLString(html, baseURL: nil)
+            // Auto-recover if iOS jettisons the WebKit content process under memory pressure (capped to 2 retries).
+            guard let document = lastPreparedDocument else {
+                lastLoadedKey = nil
+                return
+            }
+            let attempts = recoveryRetriesByKey[document.key, default: 0]
+            if attempts < 2 {
+                recoveryRetriesByKey[document.key] = attempts + 1
+                load(document.html, key: document.key, in: webView, recovering: true)
             } else {
                 lastLoadedKey = nil
+                onLoadStateChanged?(document.key, .failed)
             }
         }
     }
 }
 
+/// Explicitly registers the currently active WKWebView's scrollView as the enclosing tab controller's
+/// bottom contentScrollView so iOS 26 `.tabBarMinimizeBehavior(.onScrollDown)` tracks the active slot
+/// instead of getting confused by the sibling standby WKWebView.
+private final class TabBarAwareWKWebView: WKWebView {
+    var tracksTabBarScrollEdge = false
+    private weak var boundViewController: UIViewController?
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil, tracksTabBarScrollEdge {
+            bindToTabBarIfNeeded()
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.window != nil, self.tracksTabBarScrollEdge else { return }
+                self.bindToTabBarIfNeeded()
+            }
+        } else if window == nil {
+            unbindFromTabBarIfOwned()
+        }
+    }
+
+    func bindToTabBarIfNeeded() {
+        guard let hostVC = enclosingTabChildViewController() else { return }
+        if hostVC.contentScrollView(for: .bottom) !== scrollView {
+            hostVC.setContentScrollView(scrollView, for: .bottom)
+        }
+        boundViewController = hostVC
+    }
+
+    func unbindFromTabBarIfOwned() {
+        guard let hostVC = boundViewController else { return }
+        if hostVC.contentScrollView(for: .bottom) === scrollView {
+            hostVC.setContentScrollView(nil, for: .bottom)
+        }
+        boundViewController = nil
+    }
+
+    private func enclosingTabChildViewController() -> UIViewController? {
+        var responder: UIResponder? = next
+        while let current = responder {
+            if let vc = current as? UIViewController, vc.parent is UITabBarController {
+                return vc
+            }
+            responder = current.next
+        }
+        return nil
+    }
+}
+
 /// Unified full-screen review card sheet shared by ReviewTabView and KnowledgeMapView.
 struct ReviewReaderSheet: View {
-    let session: LocalStudySession
+    let id: String
+    let title: String
+    let rawNote: String?
+    let reviewHtml: String?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
     @State private var showRaw = false
+
+    init(card: LocalReviewCard) {
+        id = card.id
+        title = card.title
+        rawNote = card.rawNote
+        reviewHtml = card.reviewHtml
+    }
+
+    init(session: LocalStudySession) {
+        id = session.id
+        title = session.reviewDisplayTitle
+        rawNote = session.note
+        reviewHtml = session.reviewHtml
+    }
+
+    private var fallbackText: String {
+        let note = rawNote?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return note.isEmpty ? title : rawNote ?? title
+    }
+
+    private var hasRawNote: Bool {
+        !(rawNote?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+    }
 
     var body: some View {
         NavigationStack {
@@ -239,26 +401,34 @@ struct ReviewReaderSheet: View {
                 MonolithCanvasBackground()
                 if showRaw {
                     ScrollView {
-                        Text(session.note ?? "")
+                        Text(fallbackText)
                             .font(.body)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(18)
                     }
-                } else if let html = session.reviewHtml {
+                } else if let html = reviewHtml,
+                          !html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     ReviewHtmlWebView(
-                        documentId: "\(session.id)::\(session.syncSeq ?? 0)::\(session.updatedAt)::\(html.count)",
+                        documentId: ReviewHtmlWebView.documentId(contentId: id, html: html),
                         html: html,
                         colorScheme: colorScheme
                     )
+                } else {
+                    ScrollView {
+                        Text(fallbackText)
+                            .font(.body)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(18)
+                    }
                 }
             }
-            .navigationTitle(session.reviewDisplayTitle)
+            .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("关闭") { dismiss() }
                 }
-                if let note = session.note, !note.isEmpty {
+                if hasRawNote {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button(showRaw ? "图文" : "原文") {
                             showRaw.toggle()

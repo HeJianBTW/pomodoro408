@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.pomodoro408.service.SyncService;
 import com.pomodoro408.service.SyncService.SyncRequest;
+import com.pomodoro408.service.SyncService.SyncReviewCardItem;
 import com.pomodoro408.service.SyncService.SyncResponse;
 import com.pomodoro408.service.SyncService.SyncSessionItem;
 import com.pomodoro408.service.SyncService.SyncTaskItem;
@@ -42,7 +43,21 @@ public class SyncController {
 
         List<SyncTaskItem> tasks = parseItems(body.get("tasks"), "task", SyncTaskItem.class);
         List<SyncSessionItem> sessions = parseItems(body.get("sessions"), "session", SyncSessionItem.class);
-        return syncService.sync(new SyncRequest(lastSyncSeq, tasks, sessions));
+        boolean hasReviewCards = body.has("reviewCards");
+        JsonNode cardSeqNode = body.get("reviewCardsAfterSeq");
+        if (hasReviewCards != (cardSeqNode != null)) {
+            throw ApiException.validation("reviewCards and reviewCardsAfterSeq must be provided together");
+        }
+        List<SyncReviewCardItem> reviewCards = hasReviewCards
+                ? parseItems(body.get("reviewCards"), "reviewCard", SyncReviewCardItem.class) : List.of();
+        Long reviewCardsAfterSeq = null;
+        if (cardSeqNode != null) {
+            if (!cardSeqNode.isIntegralNumber() || !cardSeqNode.canConvertToLong() || cardSeqNode.asLong() < 0) {
+                throw ApiException.validation("reviewCardsAfterSeq must be an integer >= 0");
+            }
+            reviewCardsAfterSeq = cardSeqNode.asLong();
+        }
+        return syncService.sync(new SyncRequest(lastSyncSeq, tasks, sessions, reviewCardsAfterSeq, reviewCards));
     }
 
     private <T> List<T> parseItems(JsonNode arrayNode, String entityType, Class<T> itemType) {

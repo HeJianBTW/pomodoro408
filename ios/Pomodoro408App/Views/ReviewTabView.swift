@@ -12,7 +12,43 @@ private enum ReviewSegment: String, CaseIterable, Identifiable {
 
 private enum ReviewUndoAction {
     case reviewed(ReviewUndoSnapshot)
-    case deferred(sessionId: String)
+    case deferred(cardId: String)
+}
+
+enum ReviewSwipeFeedback: Equatable {
+    case none
+    case reviewing(armed: Bool)
+    case deferring(armed: Bool)
+
+    var isArmed: Bool {
+        switch self {
+        case .none: false
+        case .reviewing(let armed), .deferring(let armed): armed
+        }
+    }
+}
+
+private struct ReviewDeckDocument {
+    let id: String
+    let documentId: String
+    let html: String
+
+    init(_ card: LocalReviewCard) {
+        id = card.id
+        if let reviewHtml = card.reviewHtml,
+           !reviewHtml.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            html = reviewHtml
+        } else {
+            let note = card.rawNote?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let fallbackText = note.isEmpty ? card.title : note
+            let escapedNote = fallbackText
+                .replacingOccurrences(of: "&", with: "&amp;")
+                .replacingOccurrences(of: "<", with: "&lt;")
+                .replacingOccurrences(of: ">", with: "&gt;")
+            html = "<html><body><main><pre>\(escapedNote)</pre></main></body></html>"
+        }
+        documentId = ReviewHtmlWebView.documentId(contentId: card.id, html: html)
+    }
 }
 
 struct ReviewTabView: View {
@@ -22,43 +58,45 @@ struct ReviewTabView: View {
     @Environment(\.displayScale) private var displayScale
 
     @Query(
-        filter: #Predicate<LocalStudySession> { $0.deletedAt == nil },
-        sort: \LocalStudySession.startedAt,
+        filter: #Predicate<LocalReviewCard> { $0.deletedAt == nil },
+        sort: \LocalReviewCard.updatedAt,
         order: .reverse
     )
-    private var allSessions: [LocalStudySession]
+    private var allCards: [LocalReviewCard]
 
     @State private var segment: ReviewSegment = .pending
     @State private var deferredOrderIds: [String] = []
     @State private var undoStack: [ReviewUndoAction] = []
-    @State private var inspectingSession: LocalStudySession?
+    @State private var inspectingCard: LocalReviewCard?
     @State private var isImmersiveReading = false
     @State private var safeAreaTop: CGFloat = 59
+    @State private var swipeFeedback: ReviewSwipeFeedback = .none
+    @Namespace private var headerPill
 
     private struct DeckPartitions {
         let totalReviewCount: Int
-        let pending: [LocalStudySession]
-        let reviewed: [LocalStudySession]
+        let pending: [LocalReviewCard]
+        let reviewed: [LocalReviewCard]
     }
 
     /// Single-pass partition computed only when SwiftData or deferredOrderIds actually change (never during 120Hz swipe frames).
     private func computePartitions() -> DeckPartitions {
-        var rawPending: [LocalStudySession] = []
-        var reviewed: [LocalStudySession] = []
-        for s in allSessions where s.hasReviewCard {
-            if s.reviewStatus == .REVIEWED {
-                reviewed.append(s)
+        var rawPending: [LocalReviewCard] = []
+        var reviewed: [LocalReviewCard] = []
+        for card in allCards {
+            if card.reviewStatus == .REVIEWED {
+                reviewed.append(card)
             } else {
-                rawPending.append(s)
+                rawPending.append(card)
             }
         }
-        let orderedPending: [LocalStudySession]
+        let orderedPending: [LocalReviewCard]
         if deferredOrderIds.isEmpty {
             orderedPending = rawPending
         } else {
             let deferredSet = Set(deferredOrderIds)
-            var front: [LocalStudySession] = []
-            var byId: [String: LocalStudySession] = [:]
+            var front: [LocalReviewCard] = []
+            var byId: [String: LocalReviewCard] = [:]
             front.reserveCapacity(rawPending.count)
             for s in rawPending {
                 if deferredSet.contains(s.id) {
@@ -108,12 +146,15 @@ struct ReviewTabView: View {
             .ignoresSafeArea(edges: .top)
             .allowsHitTesting(false)
 
-            if !isImmersiveReading {
-                compactHeaderBar(pendingCount: partitions.pending.count, reviewedCount: partitions.reviewed.count)
-                    .padding(.horizontal, 12)
-                    .padding(.top, 4)
-                    .transition(.move(edge: .top).combined(with: .opacity))
+            ZStack {
+                if !isImmersiveReading || swipeFeedback != .none {
+                    compactHeaderBar(pendingCount: partitions.pending.count, reviewedCount: partitions.reviewed.count)
+                        .padding(.horizontal, 12)
+                        .padding(.top, 4)
+                        .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+                }
             }
+            .animation(MonolithMotion.pillSpring(reduceMotion: reduceMotion), value: swipeFeedback)
         }
         .onGeometryChange(for: CGFloat.self) { proxy in
             proxy.safeAreaInsets.top
@@ -126,28 +167,52 @@ struct ReviewTabView: View {
         .onChange(of: segment) { _, newValue in
             if newValue != .pending {
                 isImmersiveReading = false
+                swipeFeedback = .none
             }
         }
-        .sheet(item: $inspectingSession) { session in
-            ReviewReaderSheet(session: session)
+        .sheet(item: $inspectingCard) { card in
+            ReviewReaderSheet(card: card)
         }
     }
 
     private func compactHeaderBar(pendingCount: Int, reviewedCount: Int) -> some View {
-        ZStack {
-            HStack(spacing: 2) {
-                segmentButton(.pending, title: "待复习 \(pendingCount)")
-                segmentButton(.reviewed, title: "已复习 \(reviewedCount)")
+        let tint = swipeFeedbackTint
+        return ZStack {
+            if swipeFeedback == .none {
+                HStack(spacing: 2) {
+                    segmentButton(.pending, title: "待复习 \(pendingCount)")
+                    segmentButton(.reviewed, title: "已复习 \(reviewedCount)")
+                }
+                .padding(3)
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay {
+                    Capsule().strokeBorder(Color.primary.opacity(0.12), lineWidth: 1 / displayScale)
+                }
+                .modifier(ReviewPillGeometry(namespace: headerPill, reduceMotion: reduceMotion))
+                .transition(.opacity)
+            } else {
+                Text(swipeFeedbackTitle)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(swipeFeedback.isArmed ? tint : Color.secondary)
+                    .contentTransition(.opacity)
+                    .padding(.horizontal, 15)
+                    .padding(.vertical, 9)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .background(tint.opacity(swipeFeedback.isArmed ? 0.16 : 0), in: Capsule())
+                    .overlay {
+                        Capsule().strokeBorder(
+                            swipeFeedback.isArmed ? tint.opacity(0.36) : Color.primary.opacity(0.12),
+                            lineWidth: 1 / displayScale
+                        )
+                    }
+                    .modifier(ReviewPillGeometry(namespace: headerPill, reduceMotion: reduceMotion))
+                    .transition(.opacity)
+                    .allowsHitTesting(false)
             }
-            .padding(3)
-            .background(.ultraThinMaterial, in: Capsule())
-            .overlay(
-                Capsule().strokeBorder(Color.primary.opacity(0.12), lineWidth: 1 / displayScale)
-            )
 
             HStack {
                 Spacer()
-                if !undoStack.isEmpty && segment == .pending {
+                if swipeFeedback == .none && !undoStack.isEmpty && segment == .pending {
                     Button {
                         performUndo()
                     } label: {
@@ -166,6 +231,31 @@ struct ReviewTabView: View {
             }
         }
         .padding(.horizontal, 4)
+    }
+
+    private var swipeFeedbackTitle: String {
+        switch swipeFeedback {
+        case .none: ""
+        case .reviewing(false): "✓ 右滑标为已复习"
+        case .reviewing(true): "✓ 松手标为已复习"
+        case .deferring(false): "↩ 左滑稍后再看"
+        case .deferring(true): "↩ 松手稍后再看"
+        }
+    }
+
+    private var swipeFeedbackTint: Color {
+        switch swipeFeedback {
+        case .none:
+            return .primary
+        case .reviewing:
+            return colorScheme == .dark
+                ? Color(red: 110 / 255, green: 196 / 255, blue: 156 / 255)
+                : Color(red: 44 / 255, green: 138 / 255, blue: 98 / 255)
+        case .deferring:
+            return colorScheme == .dark
+                ? MonolithPalette.warmAmber
+                : Color(red: 0.55, green: 0.33, blue: 0.10)
+        }
     }
 
     private func segmentButton(_ target: ReviewSegment, title: String) -> some View {
@@ -196,7 +286,7 @@ struct ReviewTabView: View {
             emptyStateCard(
                 icon: "sparkles.rectangle.stack",
                 title: "还没有图文复习卡片",
-                subtitle: "当 Muse 为你的学习记录生成图文复习页并同步后，卡片会自动出现在这里。"
+                subtitle: "从笔记库导入或生成复习卡，同步后会出现在这里。"
             )
             .padding(.horizontal, 12)
             .padding(.top, 52)
@@ -208,7 +298,7 @@ struct ReviewTabView: View {
                 subtitle: "全部 \(partitions.totalReviewCount) 张 408 卡片已完成复习。",
                 actionTitle: "全部重刷一遍"
             ) {
-                coordinator.resetAllReviewedSessions(partitions.reviewed)
+                coordinator.resetAllReviewedCards(partitions.reviewed)
                 deferredOrderIds.removeAll()
                 undoStack.removeAll()
             }
@@ -216,19 +306,18 @@ struct ReviewTabView: View {
             .padding(.top, 52)
             .padding(.bottom, 14)
         } else {
-            let frontSession = partitions.pending[0]
             SwipeableReviewDeckCard(
-                sessionId: frontSession.id,
-                documentId: "\(frontSession.id)::\(frontSession.syncSeq ?? 0)::\(frontSession.updatedAt)::\(frontSession.reviewHtml?.count ?? 0)",
-                html: frontSession.reviewHtml ?? "",
+                frontCard: ReviewDeckDocument(partitions.pending[0]),
+                nextCard: partitions.pending.dropFirst().first.map(ReviewDeckDocument.init),
                 topInset: topInset,
                 onScrollImmersionChanged: { immersive in
                     if isImmersiveReading != immersive {
                         isImmersiveReading = immersive
                     }
                 },
-                onCommitSwipe: { sessionId, isReviewed in
-                    handleCommitSwipe(sessionId: sessionId, isReviewed: isReviewed)
+                onSwipeFeedbackChanged: { swipeFeedback = $0 },
+                onCommitSwipe: { cardId, isReviewed in
+                    handleCommitSwipe(cardId: cardId, isReviewed: isReviewed)
                 }
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -236,35 +325,34 @@ struct ReviewTabView: View {
         }
     }
 
-    private func handleCommitSwipe(sessionId: String, isReviewed: Bool) {
+    private func handleCommitSwipe(cardId: String, isReviewed: Bool) -> Bool {
         if isReviewed {
-            deferredOrderIds.removeAll { $0 == sessionId }
-            if let snapshot = coordinator.markSessionReviewed(id: sessionId) {
-                undoStack.append(.reviewed(snapshot))
-            }
+            guard let snapshot = coordinator.markReviewCardReviewed(id: cardId) else { return false }
+            deferredOrderIds.removeAll { $0 == cardId }
+            undoStack.append(.reviewed(snapshot))
         } else {
-            deferredOrderIds.removeAll { $0 == sessionId }
-            deferredOrderIds.append(sessionId)
-            undoStack.append(.deferred(sessionId: sessionId))
+            deferredOrderIds.removeAll { $0 == cardId }
+            deferredOrderIds.append(cardId)
+            undoStack.append(.deferred(cardId: cardId))
         }
-        isImmersiveReading = false
+        return true
     }
 
     private func performUndo() {
         guard let last = undoStack.last else { return }
         switch last {
         case .reviewed(let snapshot):
-            if coordinator.restoreSessionReview(snapshot) {
+            if coordinator.restoreReviewCard(snapshot) {
                 undoStack.removeLast()
-                deferredOrderIds.removeAll { $0 == snapshot.sessionId }
+                deferredOrderIds.removeAll { $0 == snapshot.cardId }
             }
-        case .deferred(let sessionId):
+        case .deferred(let cardId):
             undoStack.removeLast()
-            deferredOrderIds.removeAll { $0 == sessionId }
+            deferredOrderIds.removeAll { $0 == cardId }
         }
     }
 
-    private func reviewedListArea(reviewed: [LocalStudySession], topInset: CGFloat) -> some View {
+    private func reviewedListArea(reviewed: [LocalReviewCard], topInset: CGFloat) -> some View {
         ScrollView {
             if reviewed.isEmpty {
                 emptyStateCard(
@@ -275,8 +363,8 @@ struct ReviewTabView: View {
                 .padding(.top, topInset + 40)
             } else {
                 LazyVStack(spacing: 10) {
-                    ForEach(reviewed, id: \.id) { session in
-                        reviewedRow(session)
+                    ForEach(reviewed, id: \.id) { card in
+                        reviewedRow(card)
                     }
                 }
                 .padding(.top, topInset + 4)
@@ -285,21 +373,19 @@ struct ReviewTabView: View {
         }
     }
 
-    private func reviewedRow(_ session: LocalStudySession) -> some View {
-        let taskName = CustomTaskResolver.displayName(topicTag: session.topicTag, subject: session.subject)
-        let cardTitle = session.reviewDisplayTitle
-        let duration = MonolithDurationFormatter.compactChinese(seconds: session.actualSeconds)
-        let dateStr = String(UtcTimestamp.formatUtcToLocalDateTime(session.startedAt).prefix(16))
+    private func reviewedRow(_ card: LocalReviewCard) -> some View {
+        let subject = card.subject.displayNameZh
+        let dateStr = String(UtcTimestamp.formatUtcToLocalDateTime(card.updatedAt).prefix(16))
         let accent = MonolithPalette.accent(for: colorScheme)
 
         return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 8) {
-                Text(cardTitle)
+                Text(card.title)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.primary)
                     .lineLimit(2)
                 Spacer(minLength: 8)
-                Text("✓ \(max(1, session.reviewCount)) 次")
+                Text("✓ \(max(1, card.reviewCount)) 次")
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(Color(red: 110.0 / 255.0, green: 196.0 / 255.0, blue: 156.0 / 255.0))
                     .padding(.horizontal, 8)
@@ -310,14 +396,14 @@ struct ReviewTabView: View {
             }
 
             HStack(spacing: 6) {
-                Text("\(taskName) · \(duration) · \(dateStr)")
+                Text("\(subject) · \(dateStr)")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                 Spacer(minLength: 8)
                 Button("放回重刷") {
-                    deferredOrderIds.removeAll { $0 == session.id }
-                    coordinator.resetSessionReview(session)
+                    deferredOrderIds.removeAll { $0 == card.id }
+                    coordinator.resetReviewCard(card)
                 }
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(accent)
@@ -328,7 +414,7 @@ struct ReviewTabView: View {
         .monolithGlassCard(cornerRadius: 18)
         .contentShape(Rectangle())
         .onTapGesture {
-            inspectingSession = session
+            inspectingCard = card
         }
     }
 
@@ -371,148 +457,207 @@ struct ReviewTabView: View {
     }
 }
 
-/// Isolated swipe container so 120Hz horizontal drags never re-evaluate the parent @Query view,
-/// use stationary .global coordinates (zero transform jitter), and apply pure GPU matrix transforms
-/// without per-frame offscreen SwiftUI clipShape rasterization on the WKWebView.
+private struct ReviewPillGeometry: ViewModifier {
+    let namespace: Namespace.ID
+    let reduceMotion: Bool
+
+    func body(content: Content) -> some View {
+        if reduceMotion {
+            content
+        } else {
+            content.matchedGeometryEffect(id: "review-header-pill", in: namespace)
+        }
+    }
+}
+
+/// Keeps gesture updates local and gives each WebView a stable identity independent of its document.
 private struct SwipeableReviewDeckCard: View {
-    let sessionId: String
-    let documentId: String
-    let html: String
+    let frontCard: ReviewDeckDocument
+    let nextCard: ReviewDeckDocument?
     let topInset: CGFloat
     let onScrollImmersionChanged: (Bool) -> Void
-    let onCommitSwipe: (String, Bool) -> Void
+    let onSwipeFeedbackChanged: (ReviewSwipeFeedback) -> Void
+    let onCommitSwipe: (String, Bool) -> Bool
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.displayScale) private var displayScale
 
     @GestureState private var isGestureActive = false
+    @State private var activeSlot: Int = 0
     @State private var dragOffsetX: CGFloat = 0
+    @State private var latchX: CGFloat = 0
     @State private var isSwipingHorizontally = false
     @State private var isDismissingCard = false
+    @State private var isFlyingOut = false
+    @State private var dismissal: Dismissal?
+    @State private var slotLoads: [Int: SlotLoad] = [:]
+    @State private var feedback: ReviewSwipeFeedback = .none
     @State private var didFireThresholdHaptic = false
 
-    private let commitThreshold: CGFloat = 95
+    private struct SlotLoad: Equatable {
+        let key: String
+        let state: ReviewHtmlWebView.LoadState
+    }
+
+    private struct Dismissal {
+        let id = UUID()
+        let sessionId: String
+        let isReviewed: Bool
+        let targetX: CGFloat
+        let duration: Double
+    }
+
+    private let commitThreshold: CGFloat = 92
+
+    private var activeSwipe: Bool { isSwipingHorizontally || isDismissingCard }
+
+    private var frontKey: String {
+        ReviewHtmlWebView.loadKey(documentId: frontCard.documentId, colorScheme: colorScheme)
+    }
+
+    private var standbyKey: String? {
+        nextCard.map { ReviewHtmlWebView.loadKey(documentId: $0.documentId, colorScheme: colorScheme) }
+    }
+
+    /// Reuses an already-rendered slot on Undo or external sync deletion so switching back is 0ms.
+    private var effectiveActiveSlot: Int {
+        if !activeSwipe, slotLoads[activeSlot]?.key != frontKey, slotLoads[1 - activeSlot]?.key == frontKey {
+            return 1 - activeSlot
+        }
+        return activeSlot
+    }
+
+    private var standbyLoadState: ReviewHtmlWebView.LoadState? {
+        guard let load = slotLoads[1 - effectiveActiveSlot], load.key == standbyKey else { return nil }
+        return load.state
+    }
+
+    private func isSlotReady(_ slot: Int, documentId: String?) -> Bool {
+        guard let documentId else { return true }
+        let expected = ReviewHtmlWebView.loadKey(documentId: documentId, colorScheme: colorScheme)
+        guard let load = slotLoads[slot], load.key == expected else { return false }
+        return load.state == .ready
+    }
 
     var body: some View {
-        let activeSwipe = isSwipingHorizontally || isDismissingCard
-        let swipeProgress: CGFloat = isDismissingCard ? 1.0 : min(1.0, abs(dragOffsetX) / 60.0)
-        let rightProgress = min(max((dragOffsetX - 18) / 72, 0), 1)
-        let leftProgress = min(max((-dragOffsetX - 18) / 72, 0), 1)
-        let isRightArmed = dragOffsetX >= commitThreshold
-        let isLeftArmed = dragOffsetX <= -commitThreshold
-        let surfaceFill = colorScheme == .dark
+        GeometryReader { geometry in
+            ZStack {
+                ForEach(0..<2) { slot in
+                    webViewSlot(slot, screenWidth: geometry.size.width)
+                }
+            }
+            .contentShape(Rectangle())
+            .simultaneousGesture(horizontalSwipeGesture(screenWidth: geometry.size.width))
+            .accessibilityActions {
+                Button("标为已复习") {
+                    commitSwipe(isReviewed: true, velocityX: 0, screenWidth: geometry.size.width)
+                }
+                if nextCard != nil {
+                    Button("稍后再看") {
+                        commitSwipe(isReviewed: false, velocityX: 0, screenWidth: geometry.size.width)
+                    }
+                }
+            }
+        }
+        .onChange(of: isGestureActive) { _, active in
+            if !active, isSwipingHorizontally, !isDismissingCard {
+                snapBack()
+            }
+        }
+        .onChange(of: frontCard.id) {
+            if activeSwipe {
+                snapBack()
+            }
+            syncResolvedActiveSlotIfNeeded()
+        }
+        .onChange(of: frontCard.documentId) {
+            syncResolvedActiveSlotIfNeeded()
+        }
+        .onDisappear {
+            resetSwipe(keepFeedback: false)
+        }
+    }
+
+    private func syncResolvedActiveSlotIfNeeded() {
+        let resolved = effectiveActiveSlot
+        guard resolved != activeSlot else { return }
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            activeSlot = resolved
+        }
+    }
+
+    private func webViewSlot(_ slot: Int, screenWidth: CGFloat) -> some View {
+        let isActive = slot == effectiveActiveSlot
+        let card = isActive ? frontCard : nextCard
+        let rounded = isActive && activeSwipe && !reduceMotion
+        let progress = min(1, abs(dragOffsetX) / max(commitThreshold, screenWidth * 0.7))
+        let standbyReady = standbyLoadState == .ready
+        let standbyIsVisible = activeSwipe && nextCard != nil && standbyReady
+        let slotReady = isSlotReady(slot, documentId: card?.documentId)
+        let surfaceColor = colorScheme == .dark
             ? MonolithPalette.graphiteCanvas
             : Color(red: 0.965, green: 0.969, blue: 0.976)
-        let mintGreen = colorScheme == .dark
-            ? Color(red: 110.0 / 255.0, green: 196.0 / 255.0, blue: 156.0 / 255.0)
-            : Color(red: 44.0 / 255.0, green: 138.0 / 255.0, blue: 98.0 / 255.0)
+        let scale = isActive ? 1 - 0.03 * progress : 0.94 + 0.06 * progress
+        let opacity = isActive
+            ? (reduceMotion && isFlyingOut ? 0.0 : 1.0)
+            : (standbyIsVisible ? (reduceMotion ? 1.0 : 0.38 + 0.62 * progress) : 0.0)
 
-        ZStack {
-            // Underlying action reveal tray (Apple Mail / Readwise style): zero stamps over text, zero colored card border.
-            HStack {
-                revealActionBadge(
-                    systemImage: "checkmark",
-                    title: "已复习",
-                    color: mintGreen,
-                    progress: rightProgress,
-                    isArmed: isRightArmed
-                )
-                .padding(.leading, 22)
-
-                Spacer()
-
-                revealActionBadge(
-                    systemImage: "arrow.uturn.left",
-                    title: "稍后再看",
-                    color: MonolithPalette.warmAmber,
-                    progress: leftProgress,
-                    isArmed: isLeftArmed
-                )
-                .padding(.trailing, 22)
-            }
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-
-            ReviewHtmlWebView(
-                documentId: documentId,
-                html: html,
-                colorScheme: colorScheme,
-                topContentInset: topInset,
-                isSwiping: activeSwipe && !reduceMotion,
-                onScrollImmersionChanged: onScrollImmersionChanged
-            )
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(surfaceFill)
-            .overlay {
-                if activeSwipe, !reduceMotion {
-                    // Clean neutral hairline only — no colored neon border.
-                    RoundedRectangle(cornerRadius: 28, style: .continuous)
-                        .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.10), lineWidth: 1)
-                        .allowsHitTesting(false)
+        return ReviewHtmlWebView(
+            documentId: card?.documentId,
+            html: card?.html ?? "",
+            colorScheme: colorScheme,
+            topContentInset: topInset,
+            isActive: isActive,
+            cornerRadius: rounded ? 28 : 0,
+            isScrollEnabled: isActive && !activeSwipe,
+            onScrollImmersionChanged: isActive ? onScrollImmersionChanged : nil,
+            onLoadStateChanged: { key, state in
+                let load = SlotLoad(key: key, state: state)
+                if slotLoads[slot] != load {
+                    slotLoads[slot] = load
                 }
             }
-            .shadow(
-                color: activeSwipe ? Color.black.opacity(colorScheme == .dark ? 0.45 : 0.14) : .clear,
-                radius: 18,
-                y: 8
-            )
-            .scaleEffect(reduceMotion ? 1.0 : (1.0 - 0.03 * swipeProgress))
-            .offset(x: reduceMotion ? 0 : dragOffsetX)
-            .opacity(reduceMotion && isDismissingCard ? 0 : 1)
-            .rotationEffect(.degrees(!reduceMotion ? Double(dragOffsetX / 28.0) : 0))
-            .allowsHitTesting(!isDismissingCard)
-        }
-        // Attach DragGesture in stationary .global space on the outer container so moving the card never jitters translation!
-        .simultaneousGesture(horizontalSwipeGesture)
-        .onChange(of: isGestureActive) { _, active in
-            // Guarantee clean recovery if iOS cancels the drag gesture (e.g. edge swipe / alert / Control Center).
-            if !active, !isDismissingCard, isSwipingHorizontally {
-                didFireThresholdHaptic = false
-                withAnimation(reduceMotion ? .easeInOut(duration: 0.15) : .spring(response: 0.28, dampingFraction: 0.84)) {
-                    dragOffsetX = 0
-                    isSwipingHorizontally = false
-                }
+        )
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background {
+            // Shadow on explicit solid rounded-rect shape avoids offscreen alpha shadow pass on the rotating WKWebView.
+            if rounded {
+                RoundedRectangle(cornerRadius: 28, style: .continuous)
+                    .fill(surfaceColor)
+                    .shadow(color: .black.opacity(colorScheme == .dark ? 0.40 : 0.14), radius: 18, y: 8)
             }
         }
-        .accessibilityAction(named: "标为已复习") {
-            commitSwipe(isReviewed: true)
-        }
-        .accessibilityAction(named: "稍后再看") {
-            commitSwipe(isReviewed: false)
-        }
-    }
-
-    private func revealActionBadge(
-        systemImage: String,
-        title: String,
-        color: Color,
-        progress: CGFloat,
-        isArmed: Bool
-    ) -> some View {
-        VStack(spacing: 8) {
-            ZStack {
-                Circle()
-                    .fill(color.opacity(isArmed ? 0.26 : 0.13))
-                    .overlay(
-                        Circle().strokeBorder(color.opacity(isArmed ? 0.72 : 0.35), lineWidth: 1.25)
-                    )
-                Image(systemName: systemImage)
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(color)
+        .overlay {
+            // Brief surface veil prevents flashing stale DOM if a rapid back-to-back swipe or Undo catches WebKit still painting.
+            if isActive {
+                surfaceColor
+                    .opacity(slotReady ? 0 : 1)
+                    .allowsHitTesting(false)
+                    .animation(.easeOut(duration: 0.14), value: slotReady)
             }
-            .frame(width: 44, height: 44)
-            .scaleEffect(isArmed ? 1.08 : (0.86 + 0.14 * progress))
-
-            Text(title)
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(color.opacity(isArmed ? 1.0 : 0.75))
         }
-        .opacity(Double(progress))
-        .animation(reduceMotion ? .none : .spring(response: 0.22, dampingFraction: 0.78), value: isArmed)
+        .overlay {
+            if rounded {
+                RoundedRectangle(cornerRadius: 28, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.10), lineWidth: 1 / displayScale)
+                    .allowsHitTesting(false)
+            }
+        }
+        .scaleEffect(reduceMotion ? 1 : scale)
+        .rotationEffect(.degrees(isActive && !reduceMotion ? 6 * min(max(dragOffsetX / 170, -1), 1) : 0))
+        .offset(x: isActive && !reduceMotion ? dragOffsetX : 0)
+        .opacity(opacity)
+        .animation(.easeOut(duration: 0.12), value: standbyReady)
+        .zIndex(isActive ? 10 : 5)
+        .allowsHitTesting(isActive && !isDismissingCard)
+        .accessibilityHidden(!isActive)
     }
 
-    private var horizontalSwipeGesture: some Gesture {
-        DragGesture(minimumDistance: 18, coordinateSpace: .global)
+    private func horizontalSwipeGesture(screenWidth: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 10, coordinateSpace: .global)
             .updating($isGestureActive) { _, state, _ in
                 state = true
             }
@@ -520,56 +665,118 @@ private struct SwipeableReviewDeckCard: View {
                 guard !isDismissingCard else { return }
                 let dx = value.translation.width
                 let dy = value.translation.height
-                if isSwipingHorizontally || (abs(dx) > 14 && abs(dx) > abs(dy) * 1.2) {
-                    if !isSwipingHorizontally {
-                        isSwipingHorizontally = true
-                    }
-                    dragOffsetX = dx
-                    let crossed = abs(dx) >= commitThreshold
-                    if crossed && !didFireThresholdHaptic {
-                        didFireThresholdHaptic = true
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    } else if !crossed && didFireThresholdHaptic {
-                        didFireThresholdHaptic = false
-                    }
+                if !isSwipingHorizontally {
+                    guard abs(dx) > 10, abs(dx) > abs(dy) * 1.15 else { return }
+                    latchX = dx
+                    isSwipingHorizontally = true
+                }
+                dragOffsetX = dx - latchX
+                let direction = dragOffsetX == 0 ? latchX : dragOffsetX
+                if direction > 0 {
+                    updateFeedback(.reviewing(armed: dragOffsetX >= commitThreshold))
+                } else {
+                    updateFeedback(.deferring(armed: nextCard != nil && -dragOffsetX >= commitThreshold))
                 }
             }
             .onEnded { value in
-                guard !isDismissingCard else { return }
-                guard isSwipingHorizontally else { return }
-                didFireThresholdHaptic = false
-                let predicted = value.predictedEndTranslation.width
-                if dragOffsetX > commitThreshold || (dragOffsetX > 45 && predicted > 180) {
-                    commitSwipe(isReviewed: true)
-                } else if dragOffsetX < -commitThreshold || (dragOffsetX < -45 && predicted < -180) {
-                    commitSwipe(isReviewed: false)
+                guard isSwipingHorizontally, !isDismissingCard else { return }
+                let dir: CGFloat = dragOffsetX >= 0 ? 1 : -1
+                let v = value.velocity.width * dir // >0 means moving toward commit, <0 means flicking back to cancel
+                let p = (value.predictedEndTranslation.width - latchX) * dir
+                let distance = abs(dragOffsetX)
+                let shouldCommit = v > -300 && (
+                    distance >= commitThreshold
+                    || (distance > 34 && v > 650)
+                    || (distance > 40 && p > 170)
+                )
+                if shouldCommit {
+                    commitSwipe(isReviewed: dir > 0, velocityX: max(0, v) * dir, screenWidth: screenWidth)
                 } else {
-                    withAnimation(reduceMotion ? .easeInOut(duration: 0.15) : .spring(response: 0.28, dampingFraction: 0.84)) {
-                        dragOffsetX = 0
-                        isSwipingHorizontally = false
-                    }
+                    snapBack()
                 }
             }
     }
 
-    private func commitSwipe(isReviewed: Bool) {
-        guard !isDismissingCard else { return }
-        let targetSessionId = sessionId
-        isDismissingCard = true
-        let feedback = UINotificationFeedbackGenerator()
-        feedback.notificationOccurred(isReviewed ? .success : .warning)
+    private func updateFeedback(_ newFeedback: ReviewSwipeFeedback) {
+        guard newFeedback != feedback else { return }
+        feedback = newFeedback
+        if newFeedback.isArmed {
+            if !didFireThresholdHaptic {
+                didFireThresholdHaptic = true
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            }
+        } else {
+            didFireThresholdHaptic = false
+        }
+        onSwipeFeedbackChanged(newFeedback)
+    }
 
-        let targetX: CGFloat = isReviewed ? 440 : -440
-        withAnimation(reduceMotion ? .easeInOut(duration: 0.15) : .easeOut(duration: 0.2)) {
-            dragOffsetX = targetX
+    private func commitSwipe(isReviewed: Bool, velocityX: CGFloat, screenWidth: CGFloat) {
+        guard !isDismissingCard else { return }
+        guard isReviewed || nextCard != nil else {
+            snapBack()
+            return
         }
 
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(reduceMotion ? 150 : 200))
-            onCommitSwipe(targetSessionId, isReviewed)
-            dragOffsetX = 0
-            isSwipingHorizontally = false
-            isDismissingCard = false
+        let targetX = isReviewed ? screenWidth + 90 : -(screenWidth + 90)
+        let speed = max(1500, abs(velocityX))
+        let remaining = max(120, abs(targetX - dragOffsetX))
+        let duration = min(0.19, max(0.085, Double(remaining / speed)))
+        let swipe = Dismissal(sessionId: frontCard.id, isReviewed: isReviewed, targetX: targetX, duration: duration)
+        dismissal = swipe
+        isDismissingCard = true
+
+        UINotificationFeedbackGenerator().notificationOccurred(isReviewed ? .success : .warning)
+
+        let animation: Animation = reduceMotion ? .easeInOut(duration: 0.15) : .easeOut(duration: swipe.duration)
+        withAnimation(animation, completionCriteria: .removed) {
+            isFlyingOut = true
+            dragOffsetX = swipe.targetX
+        } completion: {
+            guard dismissal?.id == swipe.id else { return }
+            guard swipe.isReviewed || nextCard != nil else {
+                snapBack()
+                return
+            }
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            let committed = withTransaction(transaction) {
+                guard onCommitSwipe(swipe.sessionId, swipe.isReviewed) else { return false }
+                activeSlot = 1 - effectiveActiveSlot
+                resetSwipe(keepFeedback: true)
+                return true
+            }
+            if committed {
+                withAnimation(MonolithMotion.pillSpring(reduceMotion: reduceMotion)) {
+                    updateFeedback(.none)
+                    onScrollImmersionChanged(false)
+                }
+                UIAccessibility.post(
+                    notification: .announcement,
+                    argument: swipe.isReviewed ? "已标为已复习" : "已延后到稍后再看"
+                )
+            } else {
+                snapBack()
+            }
+        }
+    }
+
+    private func snapBack() {
+        withAnimation(reduceMotion ? .easeInOut(duration: 0.15) : .spring(response: 0.26, dampingFraction: 0.86)) {
+            resetSwipe(keepFeedback: false)
+        }
+    }
+
+    private func resetSwipe(keepFeedback: Bool) {
+        dismissal = nil
+        dragOffsetX = 0
+        latchX = 0
+        isSwipingHorizontally = false
+        isDismissingCard = false
+        isFlyingOut = false
+        didFireThresholdHaptic = false
+        if !keepFeedback {
+            updateFeedback(.none)
         }
     }
 }

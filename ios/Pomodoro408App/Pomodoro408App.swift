@@ -10,6 +10,7 @@ struct Pomodoro408App: App {
     init() {
         let schema = Schema([
             LocalStudySession.self,
+            LocalReviewCard.self,
             LocalStudyTask.self,
             LocalActiveTimerState.self,
             LocalSyncMetadata.self

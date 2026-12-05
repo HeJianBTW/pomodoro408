@@ -153,6 +153,48 @@ public struct StudyTaskDTO: Codable, Equatable, Sendable, Identifiable {
     }
 }
 
+public struct ReviewCardDTO: Codable, Equatable, Sendable, Identifiable {
+    public var id: String
+    public var sourceSessionId: String?
+    public var subject: Subject408
+    public var topicTag: String?
+    public var title: String
+    public var rawNote: String?
+    public var reviewHtml: String?
+    public var reviewStatus: ReviewStatus
+    public var reviewCount: Int
+    public var lastReviewedAt: String?
+    public var createdAt: String
+    public var updatedAt: String
+    public var syncSeq: Int64?
+    public var deletedAt: String?
+    public var reviewOnlyUpdate: Bool?
+    public var reviewBaseSeq: Int64?
+
+    public init(id: String, sourceSessionId: String? = nil, subject: Subject408, topicTag: String? = nil,
+                title: String, rawNote: String? = nil, reviewHtml: String? = nil,
+                reviewStatus: ReviewStatus = .PENDING, reviewCount: Int = 0, lastReviewedAt: String? = nil,
+                createdAt: String, updatedAt: String, syncSeq: Int64? = nil, deletedAt: String? = nil,
+                reviewOnlyUpdate: Bool? = false, reviewBaseSeq: Int64? = nil) {
+        self.id = id
+        self.sourceSessionId = sourceSessionId
+        self.subject = subject
+        self.topicTag = topicTag
+        self.title = title
+        self.rawNote = rawNote
+        self.reviewHtml = reviewHtml
+        self.reviewStatus = reviewStatus
+        self.reviewCount = reviewCount
+        self.lastReviewedAt = lastReviewedAt
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.syncSeq = syncSeq
+        self.deletedAt = deletedAt
+        self.reviewOnlyUpdate = reviewOnlyUpdate
+        self.reviewBaseSeq = reviewBaseSeq
+    }
+}
+
 public struct SyncTaskUploadDTO: Codable, Equatable, Sendable {
     public var id: String
     public var title: String
@@ -234,13 +276,18 @@ public struct SyncSessionUploadDTO: Codable, Equatable, Sendable {
 
 public struct SyncRequestDTO: Codable, Equatable, Sendable {
     public var lastSyncSeq: Int64
+    public var reviewCardsAfterSeq: Int64
     public var tasks: [SyncTaskUploadDTO]
     public var sessions: [SyncSessionUploadDTO]
+    public var reviewCards: [ReviewCardDTO]
 
-    public init(lastSyncSeq: Int64, tasks: [SyncTaskUploadDTO], sessions: [SyncSessionUploadDTO]) {
+    public init(lastSyncSeq: Int64, reviewCardsAfterSeq: Int64 = 0,
+                tasks: [SyncTaskUploadDTO], sessions: [SyncSessionUploadDTO], reviewCards: [ReviewCardDTO] = []) {
         self.lastSyncSeq = lastSyncSeq
+        self.reviewCardsAfterSeq = reviewCardsAfterSeq
         self.tasks = tasks
         self.sessions = sessions
+        self.reviewCards = reviewCards
     }
 }
 
@@ -251,6 +298,9 @@ public struct SyncResponseDTO: Codable, Equatable, Sendable {
     public var acceptedSessionIds: [String]
     public var tasks: [StudyTaskDTO]
     public var sessions: [StudySessionDTO]
+    public var acceptedReviewCardIds: [String]
+    public var reviewCards: [ReviewCardDTO]
+    public var reviewCardsFieldPresent: Bool
 
     public init(
         latestSyncSeq: Int64,
@@ -258,7 +308,10 @@ public struct SyncResponseDTO: Codable, Equatable, Sendable {
         acceptedTaskIds: [String],
         acceptedSessionIds: [String],
         tasks: [StudyTaskDTO],
-        sessions: [StudySessionDTO]
+        sessions: [StudySessionDTO],
+        acceptedReviewCardIds: [String] = [],
+        reviewCards: [ReviewCardDTO] = [],
+        reviewCardsFieldPresent: Bool = true
     ) {
         self.latestSyncSeq = latestSyncSeq
         self.serverTime = serverTime
@@ -266,6 +319,39 @@ public struct SyncResponseDTO: Codable, Equatable, Sendable {
         self.acceptedSessionIds = acceptedSessionIds
         self.tasks = tasks
         self.sessions = sessions
+        self.acceptedReviewCardIds = acceptedReviewCardIds
+        self.reviewCards = reviewCards
+        self.reviewCardsFieldPresent = reviewCardsFieldPresent
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case latestSyncSeq, serverTime, acceptedTaskIds, acceptedSessionIds, tasks, sessions
+        case acceptedReviewCardIds, reviewCards, reviewCardsFieldPresent
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        latestSyncSeq = try values.decode(Int64.self, forKey: .latestSyncSeq)
+        serverTime = try values.decode(String.self, forKey: .serverTime)
+        acceptedTaskIds = try values.decode([String].self, forKey: .acceptedTaskIds)
+        acceptedSessionIds = try values.decode([String].self, forKey: .acceptedSessionIds)
+        tasks = try values.decode([StudyTaskDTO].self, forKey: .tasks)
+        sessions = try values.decode([StudySessionDTO].self, forKey: .sessions)
+        acceptedReviewCardIds = try values.decodeIfPresent([String].self, forKey: .acceptedReviewCardIds) ?? []
+        reviewCards = try values.decodeIfPresent([ReviewCardDTO].self, forKey: .reviewCards) ?? []
+        reviewCardsFieldPresent = values.contains(.reviewCards)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(latestSyncSeq, forKey: .latestSyncSeq)
+        try values.encode(serverTime, forKey: .serverTime)
+        try values.encode(acceptedTaskIds, forKey: .acceptedTaskIds)
+        try values.encode(acceptedSessionIds, forKey: .acceptedSessionIds)
+        try values.encode(tasks, forKey: .tasks)
+        try values.encode(sessions, forKey: .sessions)
+        try values.encode(acceptedReviewCardIds, forKey: .acceptedReviewCardIds)
+        try values.encode(reviewCards, forKey: .reviewCards)
     }
 }
 

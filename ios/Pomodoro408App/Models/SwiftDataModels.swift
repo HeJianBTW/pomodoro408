@@ -167,6 +167,94 @@ final class LocalStudySession {
 }
 
 @Model
+final class LocalReviewCard {
+    @Attribute(.unique) var id: String
+    var sourceSessionId: String?
+    var subjectRaw: String
+    var topicTag: String?
+    var title: String
+    var rawNote: String?
+    var reviewHtml: String?
+    var reviewStatusRaw: String
+    var reviewCount: Int
+    var lastReviewedAt: String?
+    var createdAt: String
+    var updatedAt: String
+    var syncSeq: Int64?
+    var deletedAt: String?
+    var reviewOnlyUpdate = false
+    var reviewBaseSeq: Int64?
+    var localRevision: Int
+    var syncStateRaw: String
+
+    init(dto: ReviewCardDTO, localRevision: Int = 1, syncState: SyncState = .PENDING) {
+        id = dto.id
+        sourceSessionId = dto.sourceSessionId
+        subjectRaw = dto.subject.rawValue
+        topicTag = dto.topicTag
+        title = dto.title
+        rawNote = dto.rawNote
+        reviewHtml = dto.reviewHtml
+        reviewStatusRaw = dto.reviewStatus.rawValue
+        reviewCount = dto.reviewCount
+        lastReviewedAt = dto.lastReviewedAt
+        createdAt = dto.createdAt
+        updatedAt = dto.updatedAt
+        syncSeq = dto.syncSeq
+        deletedAt = dto.deletedAt
+        reviewOnlyUpdate = dto.reviewOnlyUpdate ?? false
+        reviewBaseSeq = dto.reviewBaseSeq
+        self.localRevision = localRevision
+        syncStateRaw = syncState.rawValue
+    }
+
+    var subject: Subject408 {
+        Subject408(rawValue: subjectRaw) ?? .GENERAL
+    }
+
+    var reviewStatus: ReviewStatus {
+        get { ReviewStatus(rawValue: reviewStatusRaw) ?? .PENDING }
+        set { reviewStatusRaw = newValue.rawValue }
+    }
+
+    var syncState: SyncState {
+        get { SyncState(rawValue: syncStateRaw) ?? .PENDING }
+        set { syncStateRaw = newValue.rawValue }
+    }
+
+    var hasReview: Bool {
+        guard let reviewHtml else { return false }
+        return reviewHtml.contains { !$0.isWhitespace && !$0.isNewline }
+    }
+
+    func toDTO() -> ReviewCardDTO {
+        ReviewCardDTO(id: id, sourceSessionId: sourceSessionId, subject: subject, topicTag: topicTag,
+                      title: title, rawNote: rawNote, reviewHtml: reviewHtml, reviewStatus: reviewStatus,
+                      reviewCount: reviewCount, lastReviewedAt: lastReviewedAt, createdAt: createdAt,
+                      updatedAt: updatedAt, syncSeq: syncSeq, deletedAt: deletedAt,
+                      reviewOnlyUpdate: reviewOnlyUpdate, reviewBaseSeq: reviewBaseSeq)
+    }
+
+    func apply(from dto: ReviewCardDTO) {
+        sourceSessionId = dto.sourceSessionId
+        subjectRaw = dto.subject.rawValue
+        topicTag = dto.topicTag
+        title = dto.title
+        rawNote = dto.rawNote
+        reviewHtml = dto.reviewHtml
+        reviewStatus = dto.reviewStatus
+        reviewCount = dto.reviewCount
+        lastReviewedAt = dto.lastReviewedAt
+        createdAt = dto.createdAt
+        updatedAt = dto.updatedAt
+        syncSeq = dto.syncSeq
+        deletedAt = dto.deletedAt
+        reviewOnlyUpdate = dto.reviewOnlyUpdate ?? false
+        reviewBaseSeq = dto.reviewBaseSeq
+    }
+}
+
+@Model
 final class LocalStudyTask {
     @Attribute(.unique) var id: String
     var title: String
@@ -313,6 +401,7 @@ final class LocalSyncMetadata {
     var lastSyncSeq: Int64
     var lastSyncAt: String?
     var lastError: String?
+    var reviewCardsAfterSeq: Int64?
 
     init(lastSyncSeq: Int64 = 0, lastSyncAt: String? = nil, lastError: String? = nil) {
         self.key = "sync"

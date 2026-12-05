@@ -15,9 +15,17 @@ actor MockLocalSyncStore: SyncLocalStore {
         var syncState: SyncState
     }
 
+    struct LocalReviewCardRecord {
+        var dto: ReviewCardDTO
+        var localRevision: Int
+        var syncState: SyncState
+    }
+
     var lastSyncSeq: Int64 = 0
     var tasks: [String: LocalTaskRecord] = [:]
     var sessions: [String: LocalSessionRecord] = [:]
+    var reviewCards: [String: LocalReviewCardRecord] = [:]
+    var reviewCardsAfterSeq: Int64 = 0
     var lastError: String?
 
     func putTask(_ dto: StudyTaskDTO, syncState: SyncState = .PENDING) {
@@ -30,6 +38,16 @@ actor MockLocalSyncStore: SyncLocalStore {
         sessions[dto.id] = LocalSessionRecord(dto: dto, localRevision: nextRev, syncState: syncState)
     }
 
+    func putReviewCard(_ dto: ReviewCardDTO, syncState: SyncState = .PENDING) {
+        let nextRev = (reviewCards[dto.id]?.localRevision ?? 0) + 1
+        reviewCards[dto.id] = LocalReviewCardRecord(dto: dto, localRevision: nextRev, syncState: syncState)
+    }
+
+    func setCursors(global: Int64, reviewCards: Int64) {
+        lastSyncSeq = global
+        reviewCardsAfterSeq = reviewCards
+    }
+
     func loadSyncSnapshot() async throws -> LocalSyncSnapshot {
         let pendingTasks = tasks.values
             .filter { $0.syncState == .PENDING }
@@ -37,16 +55,22 @@ actor MockLocalSyncStore: SyncLocalStore {
         let pendingSessions = sessions.values
             .filter { $0.syncState == .PENDING }
             .map { PendingSessionSnapshot(dto: $0.dto, localRevision: $0.localRevision) }
+        let pendingReviewCards = reviewCards.values
+            .filter { $0.syncState == .PENDING }
+            .map { PendingReviewCardSnapshot(dto: $0.dto, localRevision: $0.localRevision) }
         return LocalSyncSnapshot(
             lastSyncSeq: lastSyncSeq,
             pendingTasks: pendingTasks,
-            pendingSessions: pendingSessions
+            pendingSessions: pendingSessions,
+            reviewCardsAfterSeq: reviewCardsAfterSeq,
+            pendingReviewCards: pendingReviewCards
         )
     }
 
     func applySyncResult(_ payload: SyncApplyPayload) async throws {
         let acceptedTaskSet = Set(payload.response.acceptedTaskIds)
         let acceptedSessionSet = Set(payload.response.acceptedSessionIds)
+        let acceptedReviewCardSet = Set(payload.response.acceptedReviewCardIds)
 
         for serverTask in payload.response.tasks {
             if let existing = tasks[serverTask.id],
@@ -91,13 +115,36 @@ actor MockLocalSyncStore: SyncLocalStore {
             }
         }
 
+        for serverCard in payload.response.reviewCards {
+            if let existing = reviewCards[serverCard.id], existing.syncState == .PENDING {
+                let uploadedRev = payload.uploadedReviewCardRevisions[serverCard.id]
+                if uploadedRev == nil || existing.localRevision > uploadedRev! {
+                    continue
+                }
+            }
+            let revision = reviewCards[serverCard.id]?.localRevision ?? 1
+            reviewCards[serverCard.id] = LocalReviewCardRecord(dto: serverCard, localRevision: revision, syncState: .SYNCED)
+        }
+
+        for (id, uploadedRev) in payload.uploadedReviewCardRevisions {
+            guard var local = reviewCards[id], local.localRevision == uploadedRev else { continue }
+            if acceptedReviewCardSet.contains(id) {
+                local.syncState = .SYNCED
+                reviewCards[id] = local
+            }
+        }
+
         lastSyncSeq = max(lastSyncSeq, payload.response.latestSyncSeq)
+        if payload.response.reviewCardsFieldPresent {
+            reviewCardsAfterSeq = max(reviewCardsAfterSeq, payload.response.latestSyncSeq)
+        }
         lastError = nil
     }
 
     func markSyncFailure(
         taskRevisions: [String: Int],
         sessionRevisions: [String: Int],
+        reviewCardRevisions: [String: Int],
         message: String,
         isClientError: Bool
     ) async throws {
@@ -115,12 +162,19 @@ actor MockLocalSyncStore: SyncLocalStore {
                 sessions[id] = rec
             }
         }
+        for (id, rev) in reviewCardRevisions {
+            if var record = reviewCards[id], record.localRevision == rev {
+                record.syncState = .FAILED
+                reviewCards[id] = record
+            }
+        }
     }
 }
 
 actor StubSyncTransport: SyncTransport {
     var handler: @Sendable (SyncRequestDTO) async throws -> SyncResponseDTO
     var callCount = 0
+    var lastRequest: SyncRequestDTO?
 
     init(handler: @escaping @Sendable (SyncRequestDTO) async throws -> SyncResponseDTO) {
         self.handler = handler
@@ -136,6 +190,7 @@ actor StubSyncTransport: SyncTransport {
 
     func sync(baseURL: URL, token: String, request: SyncRequestDTO) async throws -> SyncResponseDTO {
         callCount += 1
+        lastRequest = request
         return try await handler(request)
     }
 }
@@ -476,5 +531,52 @@ struct SyncEngineTests {
             return
         }
         #expect(await store.tasks[goodId]?.syncState == .SYNCED)
+    }
+
+    @Test("Review cards upload with an independent cursor and apply authoritative tombstones")
+    func reviewCardSyncRoundTrip() async throws {
+        let store = MockLocalSyncStore()
+        let id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        let now = "2026-11-30T08:00:00.000Z"
+        let local = ReviewCardDTO(id: id, subject: .CN, topicTag: "IPv4", title: "分片",
+                                  rawNote: "MTU", reviewHtml: "<p>DF</p>", createdAt: now,
+                                  updatedAt: now, syncSeq: 9, reviewOnlyUpdate: true, reviewBaseSeq: 8)
+        await store.putReviewCard(local)
+        await store.setCursors(global: 12, reviewCards: 12)
+        let deleted = ReviewCardDTO(id: id, subject: .CN, topicTag: "IPv4", title: "分片",
+                                    rawNote: "MTU", reviewHtml: "<p>DF</p>", reviewStatus: .PENDING,
+                                    createdAt: now, updatedAt: now, syncSeq: 11, deletedAt: now)
+        let transport = StubSyncTransport { _ in
+            SyncResponseDTO(latestSyncSeq: 13, serverTime: now, acceptedTaskIds: [], acceptedSessionIds: [],
+                            tasks: [], sessions: [], acceptedReviewCardIds: [id], reviewCards: [deleted])
+        }
+        let engine = SyncEngine(transport: transport, store: store)
+        let result = try await engine.syncNow(baseURL: baseURL, token: "tok")
+        guard case .synced = result else {
+            Issue.record("Expected review card sync")
+            return
+        }
+        #expect(await transport.lastRequest?.reviewCardsAfterSeq == 12)
+        #expect(await transport.lastRequest?.reviewCards.first?.id == id)
+        #expect(await transport.lastRequest?.reviewCards.first?.reviewOnlyUpdate == true)
+        #expect(await transport.lastRequest?.reviewCards.first?.reviewBaseSeq == 8)
+        #expect(await store.reviewCards[id]?.dto.deletedAt == now)
+        #expect(await store.reviewCards[id]?.syncState == .SYNCED)
+        #expect(await store.lastSyncSeq == 13)
+    }
+
+    @Test("Legacy server response does not advance the independent review card cursor")
+    func legacyServerKeepsReviewCardCursor() async throws {
+        let store = MockLocalSyncStore()
+        await store.setCursors(global: 8, reviewCards: 4)
+        let legacyJSON = #"{"latestSyncSeq":10,"serverTime":"2026-11-30T08:01:00.000Z","acceptedTaskIds":[],"acceptedSessionIds":[],"tasks":[],"sessions":[]}"#
+        let response = try JSONDecoder().decode(SyncResponseDTO.self, from: Data(legacyJSON.utf8))
+        #expect(!response.reviewCardsFieldPresent)
+        let engine = SyncEngine(transport: StubSyncTransport { _ in response }, store: store)
+
+        _ = try await engine.syncNow(baseURL: baseURL, token: "tok")
+
+        #expect(await store.lastSyncSeq == 10)
+        #expect(await store.reviewCardsAfterSeq == 4)
     }
 }

@@ -184,7 +184,7 @@ pomodoro408/
   2. `ios/Shared/PomodoroActivityAttributes.swift`：
      - 由 `ios/project.yml` 同时加入 `Pomodoro408App` 和 `Pomodoro408Widgets` 两个 Target，不破坏 `Pomodoro408Core` 的纯 Foundation 边界。
   3. `ios/Pomodoro408App` + `ios/Pomodoro408Widgets`：
-     - SwiftData 本地模型（`LocalStudySession`、`LocalStudyTask`、`LocalActiveTimerState`，前两者带 `localRevision: Int` 与 `syncState`）；
+     - SwiftData 本地模型（`LocalStudySession`、`LocalStudyTask`、`LocalReviewCard`、`LocalActiveTimerState`，同步实体带 `localRevision: Int` 与 `syncState`）；
      - `Info.plist` 声明 `NSSupportsLiveActivities = true`；
      - Debug 构建配置允许局域网 HTTP 联调（`NSAllowsLocalNetworking = true` + `NSLocalNetworkUsageDescription`），Release 强制 HTTPS。
 
@@ -228,3 +228,7 @@ pomodoro408/
 - 复习卡列表只投影摘要字段和 hasReview，正文与 rawNote 仅详情读取。
 - 兼容同步的复习冲突判断使用单条上传 session.syncSeq（客户端已应用的行版本）。全局 lastSyncSeq 只用于增量拉取，不能证明客户端应用了某条记录。缺少行版本时保留服务端复习状态，普通笔记仍可合并。
 - V6 为 study_sessions 添加 review_state_seq，初始化为既有行序列。仅复习正文、状态、次数或时间实际变化时更新该版本；普通笔记更新不推进复习版本。iOS 持久保存 session.syncSeq，上传 DTO 新增发送该字段，跳过应用行时保持旧行版本。
+- V7 为 review_cards 添加 review_state_seq。关联旧卡以来源 session 的 review_state_seq 为基线，独立卡以卡片 sync_seq 为基线；仅复习状态、次数或时间变化时推进。iOS 复习动作上传 reviewBaseSeq，迁移卡将旧 session.syncSeq 作为复习基线，卡片 syncSeq 保持未知直至收到卡片增量。过期 review-only 重传不能覆盖较新的 REST 或同步操作。
+- `/api/v1/sync` 接受成对出现的 `reviewCardsAfterSeq` 与 `reviewCards`，返回 `acceptedReviewCardIds` 与 `reviewCards` 增量及冲突权威行。卡片复用全局 sync_seq，iOS 单独持久化卡片拉取游标，首次从 0 拉取；旧请求省略卡片字段时跳过卡片增量查询。旧服务器响应缺少 `reviewCards` 时，客户端不得推进独立卡片游标。
+- 卡片同步传输正文与原始笔记供离线查看。普通冲突按 `updatedAt` 合并，陈旧上传返回服务端卡片；离线复习动作标记 `reviewOnlyUpdate` 并携带 `reviewBaseSeq`，服务端按 `review_state_seq` 判断客户端是否已应用当前复习状态。Review-only 上传只合并复习状态、次数和时间，保留服务端正文与卡片字段。过期重传不能回滚较新的 REST 或同步复习；重复状态不分配新序列，若本地卡片字段陈旧则响应当前服务端卡片。墓碑不能复活，来源关联不能改写。来源卡片同步复习字段时同事务桥接旧 session，保留 `session.updated_at`。
+- iOS 新建 `LocalReviewCard` SwiftData 实体；启动时把旧 session 中的复习历史迁成本地卡片，不删除学习记录。已同步旧 session 的迁移卡先标为已同步，由首次独立卡片增量拉取获取服务端权威标题、原始笔记和正文；迁移标题最多 120 个 Unicode 码点，迁移卡片版本未知，未同步旧 session 的迁移复习状态按 review-only 更新处理。切换服务地址时重置全部本地卡片行版本。复习页和已复习详情在无正文、无笔记时都显示卡片标题；时长、记录和统计仍读取 `LocalStudySession`。
