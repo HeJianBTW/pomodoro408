@@ -1,0 +1,54 @@
+package com.pomodoro408.api;
+
+import com.pomodoro408.domain.*;
+import com.pomodoro408.service.ReviewCardService;
+import com.pomodoro408.service.ReviewCardService.*;
+import java.util.List;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.bind.annotation.*;
+
+@RestController
+@RequestMapping("/api/v1/review-cards")
+public class ReviewCardController {
+    private final ReviewCardService cards;
+
+    public ReviewCardController(ReviewCardService cards) {
+        this.cards = cards;
+    }
+
+    @GetMapping
+    public List<CardSummary> list(@RequestParam(required = false) Subject subject,
+            @RequestParam(required = false) ReviewStatus status,
+            @RequestParam(defaultValue = "20") int limit, @RequestParam(defaultValue = "0") int offset) {
+        return cards.list(subject, status, limit, offset);
+    }
+
+    @GetMapping("/{id}")
+    public ReviewCardDto get(@PathVariable String id) {
+        return cards.get(id);
+    }
+
+    @PostMapping
+    @ResponseStatus(HttpStatus.CREATED)
+    public ReviewCardDto create(@RequestBody CreateCard request) {
+        return cards.create(request);
+    }
+
+    @PatchMapping("/{id}")
+    public ReviewCardDto patch(@PathVariable String id, @RequestBody PatchCard request) {
+        return cards.patch(id, request);
+    }
+
+    public record MarkRequest(ReviewStatus reviewStatus) {}
+
+    @PostMapping("/{id}/review")
+    public ReviewCardDto mark(@PathVariable String id, @RequestBody MarkRequest request) {
+        return cards.mark(id, request.reviewStatus());
+    }
+
+    @DeleteMapping("/{id}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void delete(@PathVariable String id) {
+        cards.delete(id);
+    }
+}

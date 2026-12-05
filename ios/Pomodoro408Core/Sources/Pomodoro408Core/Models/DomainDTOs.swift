@@ -184,6 +184,7 @@ public struct SyncTaskUploadDTO: Codable, Equatable, Sendable {
 }
 
 public struct SyncSessionUploadDTO: Codable, Equatable, Sendable {
+    public var syncSeq: Int64?
     public var id: String
     public var subject: Subject408
     public var topicTag: String?
@@ -206,6 +207,7 @@ public struct SyncSessionUploadDTO: Codable, Equatable, Sendable {
     public var lastReviewedAt: String?
 
     public init(from session: StudySessionDTO) {
+        self.syncSeq = session.syncSeq
         self.id = session.id
         self.subject = session.subject
         self.topicTag = session.topicTag

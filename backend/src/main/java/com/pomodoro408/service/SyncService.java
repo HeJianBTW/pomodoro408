@@ -83,8 +83,14 @@ public class SyncService {
 
         List<String> acceptedSessionIds = new ArrayList<>();
         Map<String, StudySessionDto> conflictSessions = new LinkedHashMap<>();
-        for (StudySessionDto incoming : validatedSessions) {
-            processSession(incoming, acceptedSessionIds, conflictSessions);
+        for (int index = 0; index < validatedSessions.size(); index++) {
+            Long appliedSeq = incomingSessions.get(index).syncSeq();
+            if (appliedSeq != null && (appliedSeq < 0 || appliedSeq > lastSyncSeq)) {
+                throw ApiException.syncItemError("session", validatedSessions.get(index).id(),
+                        "syncSeq must be between 0 and lastSyncSeq");
+            }
+            processSession(validatedSessions.get(index), acceptedSessionIds, conflictSessions,
+                    appliedSeq == null ? 0 : appliedSeq);
         }
 
         long latestSyncSeq = syncSequenceRepository.currentSeq();
@@ -160,7 +166,7 @@ public class SyncService {
     private void processSession(
             StudySessionDto incoming,
             List<String> acceptedSessionIds,
-            Map<String, StudySessionDto> conflictSessions) {
+            Map<String, StudySessionDto> conflictSessions, long appliedSessionSeq) {
         if (incoming.taskId() != null && !taskRepository.existsById(incoming.taskId())) {
             throw ApiException.syncItemError(
                     "session", incoming.id(), "Referenced taskId does not exist: " + incoming.taskId());
@@ -186,26 +192,27 @@ public class SyncService {
         int cmp = incoming.updatedAt().compareTo(existing.updatedAt());
         if (cmp > 0) {
             long seq = syncSequenceRepository.nextSeq();
-            sessionRepository.update(mergeSession(incoming, existing, seq));
+            sessionRepository.update(mergeSession(incoming, existing, seq, appliedSessionSeq));
             acceptedSessionIds.add(incoming.id());
         } else {
-            if (cmp == 0 && mergeSession(incoming, existing, existing.syncSeq()).equals(existing)) {
+            if (cmp == 0 && mergeSession(incoming, existing, existing.syncSeq(), appliedSessionSeq).equals(existing)) {
                 acceptedSessionIds.add(incoming.id());
             }
             conflictSessions.put(existing.id(), existing);
         }
     }
 
-    private StudySessionDto mergeSession(StudySessionDto incoming, StudySessionDto existing, long seq) {
+    private StudySessionDto mergeSession(StudySessionDto incoming, StudySessionDto existing, long seq, long appliedSessionSeq) {
         // Server-owned reviewHtml is authoritative whenever present, preventing stale client HTML overwrites
         // and letting clients omit reviewHtml on upload.
-        String mergedReviewHtml = existing.reviewHtml() != null ? existing.reviewHtml() : incoming.reviewHtml();
+        String mergedReviewHtml = sessionRepository.hasReviewCard(existing.id()) || existing.reviewHtml() != null
+                ? existing.reviewHtml() : incoming.reviewHtml();
         ReviewStatus mergedReviewStatus;
         int mergedReviewCount;
         String mergedLastReviewedAt;
 
-        if (incoming.reviewStatus() == null) {
-            // Client has not seen review metadata yet (e.g. offline note edit before pulling HTML): preserve server review state.
+        if (incoming.reviewStatus() == null || appliedSessionSeq < sessionRepository.reviewStateSeq(existing.id())) {
+            // Preserve review state until the client has applied the latest review-changing row.
             mergedReviewStatus = existing.reviewStatus();
             mergedReviewCount = existing.reviewCount();
             mergedLastReviewedAt = existing.lastReviewedAt();
@@ -440,7 +447,7 @@ public class SyncService {
             String reviewHtml,
             ReviewStatus reviewStatus,
             Integer reviewCount,
-            String lastReviewedAt) {}
+            String lastReviewedAt, Long syncSeq) {}
 
     public record SyncResponse(
             long latestSyncSeq,

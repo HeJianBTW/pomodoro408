@@ -419,6 +419,7 @@ public class StudySessionService {
     @Transactional
     public StudySessionDto saveReviewHtml(String id, String reviewHtmlRaw, ReviewStatus reviewStatus) {
         String validId = DomainValidator.requireUuid(id, "id");
+        sessionRepository.requireActiveReview(validId);
         StudySessionDto existing = sessionRepository
                 .findActiveById(validId)
                 .orElseThrow(() -> ApiException.notFound("Session not found: " + validId));
@@ -447,6 +448,7 @@ public class StudySessionService {
     @Transactional
     public StudySessionDto markReviewed(String id, ReviewStatus status) {
         String validId = DomainValidator.requireUuid(id, "id");
+        sessionRepository.requireActiveReview(validId);
         if (status == null) {
             throw ApiException.validation("reviewStatus is required");
         }

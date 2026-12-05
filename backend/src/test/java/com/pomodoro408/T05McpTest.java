@@ -132,6 +132,8 @@ class T05McpTest {
         Set<String> toolNames = new HashSet<>();
         toolsArray.forEach(t -> toolNames.add(t.get("name").asText()));
         assertThat(toolNames).containsExactlyInAnyOrder(
+                "create_review_card", "list_review_cards", "get_review_card",
+                "update_review_card", "mark_review_card", "delete_review_card",
                 "get_study_summary",
                 "list_study_sessions",
                 "log_study_session",
@@ -144,6 +146,21 @@ class T05McpTest {
                 "create_study_task",
                 "update_study_task",
                 "get_subject_weakness_report");
+
+        String cardId = UUID.randomUUID().toString();
+        JsonNode card = parseToolJson(callTool(sessionId, "create_review_card",
+                Map.of("id", cardId, "subject", "CN", "title", "IPv4", "reviewHtml", "<p>note</p>")));
+        assertThat(card.get("id").asText()).isEqualTo(cardId);
+        assertThat(card.has("reviewHtml")).isFalse();
+        assertThat(parseToolJson(callTool(sessionId, "get_review_card",
+                Map.of("id", cardId))).get("reviewHtml").asText()).isEqualTo("<p>note</p>");
+        assertThat(parseToolJson(callTool(sessionId, "list_review_cards",
+                Map.of("subject", "CN"))).isArray()).isTrue();
+        parseToolJson(callTool(sessionId, "update_review_card", Map.of("id", cardId, "title", "IPv6")));
+        assertThat(parseToolJson(callTool(sessionId, "mark_review_card",
+                Map.of("id", cardId, "reviewStatus", "REVIEWED"))).get("reviewCount").asInt()).isEqualTo(1);
+        assertThat(parseToolJson(callTool(sessionId, "delete_review_card",
+                Map.of("id", cardId))).get("deleted").asBoolean()).isTrue();
 
         // 4. create_study_task + list_study_tasks
         JsonNode createdTask = parseToolJson(callTool(
@@ -247,10 +264,19 @@ class T05McpTest {
                 "get_session_review_html",
                 Map.of("id", reqId)));
         assertThat(fetchedReview.get("id").asText()).isEqualTo(reqId);
+        JsonNode independentReview = parseToolJson(callTool(sessionId, "get_review_card", Map.of("id", reqId)));
+        assertThat(independentReview.get("sourceSessionId").asText()).isEqualTo(reqId);
+        assertThat(independentReview.get("reviewHtml")).isEqualTo(fetchedReview.get("reviewHtml"));
+        parseToolJson(callTool(sessionId, "update_review_card",
+                Map.of("id", reqId, "reviewHtml", "<p>new card body</p>")));
+        assertThat(parseToolJson(callTool(sessionId, "get_session_review_html",
+                Map.of("id", reqId))).get("reviewHtml").asText()).isEqualTo("<p>new card body</p>");
         assertThat(fetchedReview.get("reviewHtml").asText()).contains("OS Review v2");
         assertThat(fetchedReview.get("reviewStatus").asText()).isEqualTo("REVIEWED");
         assertThat(fetchedReview.get("reviewCount").asInt()).isEqualTo(1);
 
+        parseToolJson(callTool(sessionId, "update_review_card",
+                Map.of("id", reqId, "reviewHtml", fetchedReview.get("reviewHtml").asText())));
         // Verify task completedPomodoros auto-incremented to 1
         JsonNode tasksList = parseToolJson(callTool(sessionId, "list_study_tasks", Map.of("subject", "OS")));
         assertThat(tasksList.get(0).get("completedPomodoros").asLong()).isEqualTo(1L);

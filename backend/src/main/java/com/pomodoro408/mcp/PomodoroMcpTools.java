@@ -1,6 +1,11 @@
 package com.pomodoro408.mcp;
 
 import com.pomodoro408.api.ApiException;
+import com.pomodoro408.domain.ReviewCardDto;
+import com.pomodoro408.service.ReviewCardService;
+import com.pomodoro408.service.ReviewCardService.CardSummary;
+import com.pomodoro408.service.ReviewCardService.CreateCard;
+import com.pomodoro408.service.ReviewCardService.PatchCard;
 import com.pomodoro408.domain.McpSessionView;
 import com.pomodoro408.domain.PatchField;
 import com.pomodoro408.domain.ReviewStatus;
@@ -26,17 +31,77 @@ import org.springframework.stereotype.Component;
 @Component
 public class PomodoroMcpTools {
 
+    private final ReviewCardService cards;
     private final StatsService statsService;
     private final StudySessionService sessionService;
     private final StudyTaskService taskService;
 
     public PomodoroMcpTools(
+            ReviewCardService cards,
             StatsService statsService,
             StudySessionService sessionService,
             StudyTaskService taskService) {
+        this.cards = cards;
         this.statsService = statsService;
         this.sessionService = sessionService;
         this.taskService = taskService;
+    }
+
+    @Tool(name = "create_review_card", description = "Create an independent review card from notes without logging study time. Optional id is an idempotency UUID.")
+    public CardSummary createReviewCard(
+            String subject, String title,
+            @ToolParam(required = false) String topicTag,
+            @ToolParam(required = false) String rawNote,
+            @ToolParam(required = false) String reviewHtml,
+            @ToolParam(required = false) String sourceSessionId,
+            @ToolParam(required = false) String id) {
+        return execute(() -> CardSummary.from(
+                cards.create(new CreateCard(
+                id, sourceSessionId, parseRequiredEnum(Subject.class, subject, "subject"),
+                topicTag, title, rawNote, reviewHtml))));
+    }
+
+    @Tool(name = "list_review_cards", description = "List independent review card summaries without HTML. Page size 1..100.")
+    public List<CardSummary> listReviewCards(
+            @ToolParam(required = false) String subject,
+            @ToolParam(required = false) String reviewStatus,
+            @ToolParam(required = false) Integer limit,
+            @ToolParam(required = false) Integer offset) {
+        return execute(() -> cards.list(parseEnum(Subject.class, subject, "subject"),
+                parseEnum(ReviewStatus.class, reviewStatus, "reviewStatus"),
+                limit == null ? 20 : limit, offset == null ? 0 : offset));
+    }
+
+    @Tool(name = "get_review_card", description = "Fetch one independent review card including its HTML body.")
+    public ReviewCardDto getReviewCard(String id) {
+        return execute(() -> cards.get(id));
+    }
+
+    @Tool(name = "update_review_card", description = "Update review card fields. Omitted fields retain their values.")
+    public CardSummary updateReviewCard(
+            String id,
+            @ToolParam(required = false) String subject,
+            @ToolParam(required = false) String title,
+            @ToolParam(required = false) String topicTag,
+            @ToolParam(required = false) String rawNote,
+            @ToolParam(required = false) String reviewHtml) {
+        return execute(() -> CardSummary.from(cards.patch(id,
+                new PatchCard(
+                PatchField.ofNullable(parseEnum(Subject.class, subject, "subject")),
+                PatchField.ofNullable(topicTag), PatchField.ofNullable(title),
+                PatchField.ofNullable(rawNote), PatchField.ofNullable(reviewHtml)))));
+    }
+
+    @Tool(name = "mark_review_card", description = "Set REVIEWED or PENDING. Repeating the current state is idempotent.")
+    public CardSummary markReviewCard(
+            String id, String reviewStatus) {
+        return execute(() -> CardSummary.from(cards.mark(id,
+                parseRequiredEnum(ReviewStatus.class, reviewStatus, "reviewStatus"))));
+    }
+
+    @Tool(name = "delete_review_card", description = "Soft-delete a review card without deleting study records.")
+    public Map<String, Object> deleteReviewCard(String id) {
+        return execute(() -> { cards.delete(id); return Map.of("id", id, "deleted", true); });
     }
 
     @Tool(name = "get_study_summary", description = "Get 408 study summary statistics for a local date range.")

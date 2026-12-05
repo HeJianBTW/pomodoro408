@@ -281,7 +281,7 @@ struct SyncEngineTests {
     }
 
     @Test("Session upload omits server-owned reviewHtml and every KnowledgeMap408 node matches its own title")
-    func uploadOmitsReviewHtmlAndKnowledgeMapSelfTitleMatches() {
+    func uploadOmitsReviewHtmlAndKnowledgeMapSelfTitleMatches() throws {
         let dto = StudySessionDTO(
             id: "99999999-9999-4999-8999-999999999999",
             subject: .CN,
@@ -295,6 +295,7 @@ struct SyncEngineTests {
             source: .IOS,
             createdAt: "2026-11-30T08:20:00.000Z",
             updatedAt: "2026-11-30T08:20:00.000Z",
+            syncSeq: 42,
             reviewHtml: "<html><body><h1>Big Card</h1></body></html>",
             reviewStatus: .REVIEWED,
             reviewCount: 2
@@ -303,6 +304,10 @@ struct SyncEngineTests {
         #expect(upload.reviewHtml == nil)
         #expect(upload.reviewStatus == .REVIEWED)
         #expect(upload.reviewCount == 2)
+        let encoded = try JSONEncoder().encode(upload)
+        let fields = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        #expect(fields["syncSeq"] as? Int == 42)
+
 
         for cat in KnowledgeMap408.catalogs {
             for node in cat.allNodes {

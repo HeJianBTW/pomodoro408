@@ -22,8 +22,10 @@ public class StudySessionRepository {
     public record SessionStatRow(Subject subject, SessionStatus status, int actualSeconds, String startedAt) {}
 
     private final JdbcClient jdbcClient;
+    private final ReviewCardRepository cards;
 
-    public StudySessionRepository(JdbcClient jdbcClient) {
+    public StudySessionRepository(JdbcClient jdbcClient, ReviewCardRepository cards) {
+        this.cards = cards;
         this.jdbcClient = jdbcClient;
     }
 
@@ -126,9 +128,31 @@ public class StudySessionRepository {
                         """)
                 .params(toParams(row))
                 .update();
+        jdbcClient.sql("UPDATE study_sessions SET review_state_seq = ? WHERE id = ?")
+                .params(row.syncSeq(), row.id()).update();
+        cards.mirrorSession(row);
+    }
+
+    public long reviewStateSeq(String id) {
+        return jdbcClient.sql("SELECT review_state_seq FROM study_sessions WHERE id = ?")
+                .param(id).query(Long.class).single();
+    }
+
+    public boolean hasReviewCard(String sessionId) {
+        return cards.findBySource(sessionId).isPresent();
+    }
+
+    public void requireActiveReview(String id) {
+        cards.requireActiveReview(id);
     }
 
     public void update(StudySessionDto row) {
+        row = cards.preserveDeletedReview(row);
+        var previous = findById(row.id()).orElseThrow();
+        boolean reviewChanged = !java.util.Objects.equals(previous.reviewHtml(), row.reviewHtml())
+                || previous.reviewStatus() != row.reviewStatus()
+                || previous.reviewCount() != row.reviewCount()
+                || !java.util.Objects.equals(previous.lastReviewedAt(), row.lastReviewedAt());
         jdbcClient.sql("""
                         UPDATE study_sessions SET
                             subject = :subject,
@@ -155,6 +179,11 @@ public class StudySessionRepository {
                         """)
                 .params(toParams(row))
                 .update();
+        if (reviewChanged) {
+            jdbcClient.sql("UPDATE study_sessions SET review_state_seq = ? WHERE id = ?")
+                    .params(row.syncSeq(), row.id()).update();
+        }
+        cards.mirrorSession(row);
     }
 
     private Map<String, Object> toParams(StudySessionDto row) {

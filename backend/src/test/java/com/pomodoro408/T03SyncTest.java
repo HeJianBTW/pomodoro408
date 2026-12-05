@@ -320,14 +320,14 @@ class T03SyncTest {
                   "lastSyncSeq": %d,
                   "tasks": [],
                   "sessions": [
-                    {"id":"%s","subject":"OS","mode":"POMODORO","status":"COMPLETED",
+                    {"id":"%s","syncSeq":%d,"subject":"OS","mode":"POMODORO","status":"COMPLETED",
                      "plannedMinutes":25,"actualSeconds":1500,"startedAt":"%s","endedAt":"%s",
                      "note":"offline edited note","source":"IOS","createdAt":"%s","updatedAt":"%s",
                      "reviewHtml":"<html><body><h1>stale v1</h1></body></html>",
                      "reviewStatus":"REVIEWED","reviewCount":1,"lastReviewedAt":"%s"}
                   ]
                 }
-                """.formatted(seqAfterNote, sid, t1, tEnd, t1, t3, t3));
+                """.formatted(seqAfterNote, sid, seqAfterNote, t1, tEnd, t1, t3, t3));
         assertThat(markResp.statusCode()).isEqualTo(200);
         JsonNode markedRow = objectMapper.readTree(markResp.body()).get("sessions").get(0);
         assertThat(markedRow.get("reviewHtml").asText()).contains("v2 card");
@@ -341,13 +341,13 @@ class T03SyncTest {
                   "lastSyncSeq": %d,
                   "tasks": [],
                   "sessions": [
-                    {"id":"%s","subject":"OS","mode":"POMODORO","status":"COMPLETED",
+                    {"id":"%s","syncSeq":%d,"subject":"OS","mode":"POMODORO","status":"COMPLETED",
                      "plannedMinutes":25,"actualSeconds":1500,"startedAt":"%s","endedAt":"%s",
                      "note":"offline edited note","source":"IOS","createdAt":"%s","updatedAt":"%s",
                      "reviewHtml":null,"reviewStatus":"PENDING","reviewCount":0,"lastReviewedAt":null}
                   ]
                 }
-                """.formatted(seqAfterMark, sid, t1, tEnd, t1, t4));
+                """.formatted(seqAfterMark, sid, seqAfterMark, t1, tEnd, t1, t4));
         assertThat(undoResp.statusCode()).isEqualTo(200);
         JsonNode undoneRow = objectMapper.readTree(undoResp.body()).get("sessions").get(0);
         assertThat(undoneRow.get("reviewStatus").asText()).isEqualTo("PENDING");

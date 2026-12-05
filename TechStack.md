@@ -220,3 +220,11 @@ pomodoro408/
 - 独立卡片使用全局同步序列参与增量同步，软删除使用永久墓碑。正文继续由服务端维护，按需读取，上限 512KB UTF-8。
 - 新增 MCP 卡片创建、列表、详情、修改、标记与删除入口，创建卡片不调用学习记录创建服务。
 - iOS 使用独立 SwiftData 卡片实体与 DTO，真实学习时长统计继续以学习记录为来源。
+- REST 使用 /api/v1/review-cards，支持 POST 创建、GET 分页列表、GET /{id} 详情、PATCH /{id} 三态修改、POST /{id}/review 状态标记和 DELETE /{id} 软删除。列表与 MCP 写入响应省略 HTML。
+- 创建请求可传 id 作为幂等 UUID，同 id 同内容返回已有卡，内容冲突或墓碑返回 409。来源关联创建后不可修改，每条 session 最多关联一张卡。
+- mark_review_card 将 PENDING 转为 REVIEWED 时累加次数并更新时间，重复设置当前状态不推进序列。设置 PENDING 保留历史次数与时间。
+- 旧 session 写入在同事务内桥接 review_cards，独立卡片写入复习内容与状态时同步旧 session 复习字段并推进 session 序列，保留 session.updated_at，避免离线笔记被 LWW 覆盖。关联卡片的标题、科目、标签与原始笔记独立维护。
+- 旧挂卡遇到已占用卡片 UUID 时使用新的卡片 UUID 关联 session，插入路径禁止覆写既有卡片或墓碑。删除关联卡后，旧复习命令返回 404；普通 session 同步仍接收笔记并保持复习字段清空。
+- 复习卡列表只投影摘要字段和 hasReview，正文与 rawNote 仅详情读取。
+- 兼容同步的复习冲突判断使用单条上传 session.syncSeq（客户端已应用的行版本）。全局 lastSyncSeq 只用于增量拉取，不能证明客户端应用了某条记录。缺少行版本时保留服务端复习状态，普通笔记仍可合并。
+- V6 为 study_sessions 添加 review_state_seq，初始化为既有行序列。仅复习正文、状态、次数或时间实际变化时更新该版本；普通笔记更新不推进复习版本。iOS 持久保存 session.syncSeq，上传 DTO 新增发送该字段，跳过应用行时保持旧行版本。
