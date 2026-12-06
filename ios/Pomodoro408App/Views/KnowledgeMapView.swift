@@ -20,11 +20,18 @@ struct KnowledgeMapView: View {
     )
     private var allSessions: [LocalStudySession]
 
+    @Query(
+        sort: \LocalReviewCard.updatedAt,
+        order: .reverse
+    )
+    private var allReviewCards: [LocalReviewCard]
+
     @State private var selectedSubject: Subject408 = .CN
     @State private var displayMode: KnowledgeMapDisplayMode = .tree
     @State private var expandedChapters: Set<String> = ["CN.01", "CN.02", "OS.01", "DS.01", "CO.01"]
     @State private var selectedNode: KnowledgeNode?
-    @State private var inspectingSession: LocalStudySession?
+    @State private var inspectingCard: LocalReviewCard?
+    @Namespace private var cardTransition
 
     // Tree pan & zoom state
     @State private var panOffset: CGSize = CGSize(width: 12, height: 12)
@@ -32,7 +39,7 @@ struct KnowledgeMapView: View {
     @State private var zoomScale: CGFloat = 0.88
     @State private var pinchDelta: CGFloat = 1.0
     @State private var cachedProgressBySubject: [Subject408: [String: KnowledgeNodeProgress]] = [:]
-    @State private var cachedSessionsById: [String: LocalStudySession] = [:]
+    @State private var cachedCardsById: [String: LocalReviewCard] = [:]
 
     private var currentCatalog: KnowledgeSubjectCatalog {
         KnowledgeMap408.catalog(for: selectedSubject)
@@ -42,42 +49,69 @@ struct KnowledgeMapView: View {
         cachedProgressBySubject[selectedSubject] ?? [:]
     }
 
-    /// Detects any review/note/tag/HTML mutation even when `allSessions.count` is unchanged.
+    /// Uses persisted revisions without reading card or session bodies.
     private var sessionsFingerprint: Int {
         var hasher = Hasher()
         hasher.combine(allSessions.count)
+        hasher.combine(allReviewCards.count)
         for s in allSessions {
+            hasher.combine(s.localRevision)
+            hasher.combine(s.subjectRaw)
+            hasher.combine(s.syncStateRaw)
             hasher.combine(s.id)
             hasher.combine(s.syncSeq)
             hasher.combine(s.updatedAt)
             hasher.combine(s.reviewStatusRaw)
             hasher.combine(s.reviewCount)
-            hasher.combine(s.hasReviewCard)
+            hasher.combine(s.topicTag)
+        }
+        for card in allReviewCards {
+            hasher.combine(card.localRevision)
+            hasher.combine(card.syncStateRaw)
+            hasher.combine(card.id)
+            hasher.combine(card.syncSeq)
+            hasher.combine(card.updatedAt)
+            hasher.combine(card.reviewStatusRaw)
+            hasher.combine(card.reviewCount)
+            hasher.combine(card.title)
+            hasher.combine(card.topicTag)
+            hasher.combine(card.subjectRaw)
+            hasher.combine(card.deletedAt)
         }
         return hasher.finalize()
     }
 
-    private func rebuildProgressCache() {
-        var byId: [String: LocalStudySession] = Dictionary(minimumCapacity: allSessions.count)
+    private func rebuildProgressCache() async {
         var dtos: [StudySessionDTO] = []
         dtos.reserveCapacity(allSessions.count)
         for session in allSessions {
-            byId[session.id] = session
             dtos.append(session.toDTO())
         }
-        var map: [Subject408: [String: KnowledgeNodeProgress]] = [:]
-        for cat in KnowledgeMap408.catalogs {
-            map[cat.subject] = KnowledgeMap408.resolveProgress(for: cat.subject, sessions: dtos)
+        let cardDtos = allReviewCards.map { $0.toDTO() }
+        let sessionDtos = dtos
+        let computation = Task.detached(priority: .userInitiated) {
+            var map: [Subject408: [String: KnowledgeNodeProgress]] = [:]
+            for cat in KnowledgeMap408.catalogs {
+                guard !Task.isCancelled else { return map }
+                map[cat.subject] = KnowledgeMap408.resolveProgress(for: cat.subject, sessions: sessionDtos, reviewCards: cardDtos)
+            }
+            return map
         }
-        cachedSessionsById = byId
+        let map = await withTaskCancellationHandler {
+            await computation.value
+        } onCancel: {
+            computation.cancel()
+        }
+        guard !Task.isCancelled else { return }
+        cachedCardsById = Dictionary(uniqueKeysWithValues: allReviewCards.filter { $0.deletedAt == nil }.map { ($0.id, $0) })
         cachedProgressBySubject = map
     }
 
     /// Unified O(1)-lookup review card resolver shared by both Tree and Star-Map views.
-    private func bestReviewCard(for prog: KnowledgeNodeProgress) -> LocalStudySession? {
-        for sid in prog.linkedSessionIds {
-            if let session = cachedSessionsById[sid], session.hasReviewCard {
-                return session
+    private func bestReviewCard(for prog: KnowledgeNodeProgress) -> LocalReviewCard? {
+        for cardId in prog.linkedCardIds {
+            if let card = cachedCardsById[cardId] {
+                return card
             }
         }
         return nil
@@ -91,16 +125,27 @@ struct KnowledgeMapView: View {
         VStack(spacing: 10) {
             subjectStrip
 
-            if displayMode == .tree {
+            Group {
+            if selectedSubject == .CN {
+                CNKnowledgeMapPreview(progress: currentProgress) { cardId in
+                    inspectingCard = cachedCardsById[cardId]
+                }
+            } else if displayMode == .tree {
                 bezierTreeCanvas
             } else {
                 starMapScrollView
             }
+            }
+            .modifier(MapCardTransitionSource(namespace: cardTransition, reduceMotion: reduceMotion))
         }
-        .onAppear { rebuildProgressCache() }
-        .onChange(of: sessionsFingerprint) { _, _ in rebuildProgressCache() }
-        .sheet(item: $inspectingSession) { session in
-            ReviewReaderSheet(session: session)
+        .task(id: sessionsFingerprint) { await rebuildProgressCache() }
+        .sheet(item: $inspectingCard) { card in
+            if #available(iOS 18.0, *), !reduceMotion {
+                ReviewReaderSheet(card: card)
+                    .navigationTransition(.zoom(sourceID: "map-card", in: cardTransition))
+            } else {
+                ReviewReaderSheet(card: card)
+            }
         }
     }
 
@@ -143,6 +188,7 @@ struct KnowledgeMapView: View {
                 }
             }
 
+            if selectedSubject != .CN {
             HStack(spacing: 2) {
                 modeIconButton(.tree, systemImage: "point.3.connected.trianglepath.dotted", label: "树图")
                 modeIconButton(.starMap, systemImage: "square.grid.2x2", label: "星图")
@@ -150,6 +196,7 @@ struct KnowledgeMapView: View {
             .padding(3)
             .background(Capsule().fill(cardSurface))
             .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 1 / displayScale))
+            }
         }
     }
 
@@ -187,6 +234,7 @@ struct KnowledgeMapView: View {
             let isExpanded: Bool
         }
         struct LeafPoint {
+            let isExpanded: Bool
             let parentPoint: CGPoint
             let node: KnowledgeNode
             let point: CGPoint
@@ -197,9 +245,10 @@ struct KnowledgeMapView: View {
         let leaves: [LeafPoint]
     }
 
+    private let treeRowHeight: CGFloat = 44
+
     private func computeTreeLayout() -> TreeLayout {
         let colX: [CGFloat] = [10, 126, 268]
-        let rowHeight: CGFloat = 44
         var curY: CGFloat = 34
         var chPoints: [TreeLayout.ChapterPoint] = []
         var leafPoints: [TreeLayout.LeafPoint] = []
@@ -217,33 +266,16 @@ struct KnowledgeMapView: View {
                 ? .reviewed
                 : ((done + learned) > 0 ? .learned : .unlearned)
 
-            if isExpanded {
-                let startY = curY
-                let endY = startY + CGFloat(max(0, chapter.nodes.count - 1)) * rowHeight
-                let chPoint = CGPoint(x: colX[1], y: (startY + endY) / 2)
-                chPoints.append(.init(
-                    chapter: chapter,
-                    point: chPoint,
-                    doneCount: done,
-                    state: chState,
-                    isExpanded: true
-                ))
-                for node in chapter.nodes {
-                    let prog = currentProgress[node.id] ?? KnowledgeNodeProgress(state: .unlearned, reviewCount: 0, linkedSessionIds: [])
-                    leafPoints.append(.init(parentPoint: chPoint, node: node, point: CGPoint(x: colX[2], y: curY), progress: prog))
-                    curY += rowHeight
-                }
-                curY += 14
-            } else {
-                chPoints.append(.init(
-                    chapter: chapter,
-                    point: CGPoint(x: colX[1], y: curY),
-                    doneCount: done,
-                    state: chState,
-                    isExpanded: false
-                ))
-                curY += rowHeight + 8
+            let span = isExpanded ? CGFloat(max(0, chapter.nodes.count - 1)) * treeRowHeight : 0
+            let center = CGPoint(x: colX[1], y: curY + span / 2)
+            chPoints.append(.init(chapter: chapter, point: center, doneCount: done, state: chState, isExpanded: isExpanded))
+            for (index, node) in chapter.nodes.enumerated() {
+                let progress = currentProgress[node.id] ?? KnowledgeNodeProgress(state: .unlearned, reviewCount: 0, linkedSessionIds: [])
+                let y = isExpanded ? curY + CGFloat(index) * treeRowHeight : center.y
+                leafPoints.append(.init(isExpanded: isExpanded, parentPoint: center, node: node,
+                                        point: CGPoint(x: colX[2], y: y), progress: progress))
             }
+            curY += span + treeRowHeight + (isExpanded ? 14 : 8)
         }
 
         let rootY: CGFloat = chPoints.isEmpty ? 80 : ((chPoints.first!.point.y + chPoints.last!.point.y) / 2)
@@ -263,26 +295,16 @@ struct KnowledgeMapView: View {
         return ZStack(alignment: .bottomTrailing) {
             GeometryReader { _ in
                 ZStack(alignment: .topLeading) {
-                    Canvas { ctx, _ in
-                        for ch in layout.chapters {
-                            drawBezier(
-                                in: &ctx,
-                                from: CGPoint(x: layout.rootPoint.x + 92, y: layout.rootPoint.y),
-                                to: ch.point,
-                                state: ch.state
-                            )
-                        }
-                        for leaf in layout.leaves {
-                            drawBezier(
-                                in: &ctx,
-                                from: CGPoint(x: leaf.parentPoint.x + 124, y: leaf.parentPoint.y),
-                                to: leaf.point,
-                                state: leaf.progress.state
-                            )
-                        }
+                    ForEach(layout.chapters, id: \.chapter.id) { ch in
+                        branch(from: CGPoint(x: layout.rootPoint.x + 92, y: layout.rootPoint.y),
+                               to: ch.point, state: ch.state)
                     }
-                    .frame(width: 900, height: 1200)
-                    .allowsHitTesting(false)
+                    ForEach(layout.leaves, id: \.node.id) { leaf in
+                        branch(from: CGPoint(x: leaf.parentPoint.x + 124, y: leaf.parentPoint.y),
+                               to: leaf.point, state: leaf.progress.state)
+                            .opacity(leaf.isExpanded ? 1 : 0)
+                            .animation(mapAnimation(mapSpring), value: leaf.isExpanded)
+                    }
 
                     treeNodePill(
                         title: "\(selectedSubject.shortNameZh) \(totalDone)/\(totalNodes)",
@@ -291,16 +313,18 @@ struct KnowledgeMapView: View {
                         trailingChevron: nil
                     )
                     .position(x: layout.rootPoint.x + 46, y: layout.rootPoint.y)
+                    .animation(reduceMotion ? nil : mapSpring, value: layout.rootPoint)
 
                     ForEach(layout.chapters, id: \.chapter.id) { cp in
                         Button {
-                            withAnimation(mapAnimation(.spring(response: 0.3, dampingFraction: 0.84))) {
+                            withAnimation(mapAnimation(mapSpring)) {
                                 if expandedChapters.contains(cp.chapter.id) {
                                     expandedChapters.remove(cp.chapter.id)
                                 } else {
                                     expandedChapters.insert(cp.chapter.id)
-                                    panOffset.width = min(panOffset.width, -62)
                                 }
+                                let halfSpan = CGFloat(max(0, cp.chapter.nodes.count - 1)) * treeRowHeight / 2
+                                panOffset.height += (cp.isExpanded ? halfSpan : -halfSpan) * effectiveScale
                             }
                         } label: {
                             treeNodePill(
@@ -312,6 +336,7 @@ struct KnowledgeMapView: View {
                         }
                         .buttonStyle(.plain)
                         .position(x: cp.point.x + 62, y: cp.point.y)
+                        .animation(reduceMotion ? nil : mapSpring, value: cp.point)
                     }
 
                     ForEach(layout.leaves, id: \.node.id) { lp in
@@ -330,10 +355,17 @@ struct KnowledgeMapView: View {
                         }
                         .buttonStyle(.plain)
                         .position(x: lp.point.x + 76, y: lp.point.y)
+                        .animation(reduceMotion ? nil : mapSpring, value: lp.point)
+                        .opacity(lp.isExpanded ? 1 : 0)
+                        .animation(mapAnimation(mapSpring), value: lp.isExpanded)
+                        .allowsHitTesting(lp.isExpanded)
+                        .accessibilityHidden(!lp.isExpanded)
                     }
                 }
+                .frame(width: 900, height: 1200, alignment: .topLeading)
                 .scaleEffect(effectiveScale, anchor: .topLeading)
                 .offset(effectiveOffset)
+                .animation(reduceMotion ? nil : mapSpring, value: expandedChapters)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipped()
@@ -387,15 +419,28 @@ struct KnowledgeMapView: View {
         .monolithGlassCard(cornerRadius: 28)
     }
 
-    private func drawBezier(in ctx: inout GraphicsContext, from start: CGPoint, to end: CGPoint, state: KnowledgeMasteryState) {
-        var path = Path()
-        let midX = (start.x + end.x) / 2
-        path.move(to: start)
-        path.addCurve(
-            to: end,
-            control1: CGPoint(x: midX, y: start.y),
-            control2: CGPoint(x: midX, y: end.y)
-        )
+    private var mapSpring: Animation { .spring(response: 0.3, dampingFraction: 0.84) }
+
+    private struct BranchCurve: Shape {
+        var start: CGPoint
+        var end: CGPoint
+
+        var animatableData: AnimatablePair<CGFloat, CGFloat> {
+            get { AnimatablePair(start.y, end.y) }
+            set { start.y = newValue.first; end.y = newValue.second }
+        }
+
+        func path(in rect: CGRect) -> Path {
+            Path { path in
+                let midX = (start.x + end.x) / 2
+                path.move(to: start)
+                path.addCurve(to: end, control1: CGPoint(x: midX, y: start.y),
+                              control2: CGPoint(x: midX, y: end.y))
+            }
+        }
+    }
+
+    private func branch(from start: CGPoint, to end: CGPoint, state: KnowledgeMasteryState) -> some View {
         let strokeColor: Color
         let style: StrokeStyle
         switch state {
@@ -409,7 +454,11 @@ struct KnowledgeMapView: View {
             strokeColor = Color.primary.opacity(colorScheme == .dark ? 0.18 : 0.16)
             style = StrokeStyle(lineWidth: 1.3, lineCap: .round, dash: [4, 4])
         }
-        ctx.stroke(path, with: .color(strokeColor), style: style)
+        return BranchCurve(start: start, end: end)
+            .stroke(strokeColor, style: style)
+            .animation(reduceMotion ? nil : mapSpring, value: expandedChapters)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 
     private func treeNodePill(
@@ -425,6 +474,7 @@ struct KnowledgeMapView: View {
                 .font(.caption.weight(isRoot ? .bold : .semibold))
                 .foregroundStyle(colors.fg)
                 .lineLimit(1)
+                .minimumScaleFactor(0.8)
 
             if let trailingChevron {
                 Image(systemName: trailingChevron)
@@ -434,8 +484,9 @@ struct KnowledgeMapView: View {
                     .background(Circle().fill(Color.primary.opacity(0.08)))
             }
         }
-        .padding(.horizontal, 11)
+        .padding(.horizontal, 6)
         .padding(.vertical, 7)
+        .frame(width: isRoot ? 92 : (trailingChevron == nil ? 152 : 124))
         .background(
             RoundedRectangle(cornerRadius: 11, style: .continuous)
                 .fill(colors.bg)
@@ -477,7 +528,7 @@ struct KnowledgeMapView: View {
             Spacer(minLength: 4)
             if let linkedCard {
                 Button("看复习卡") {
-                    inspectingSession = linkedCard
+                inspectingCard = linkedCard
                 }
                 .font(.caption2.weight(.semibold))
                 .foregroundStyle(accent)
@@ -582,7 +633,7 @@ struct KnowledgeMapView: View {
 
                     Button {
                         if let card = bestReviewCard(for: prog) {
-                            inspectingSession = card
+                            inspectingCard = card
                         } else {
                             coordinator.selectTask("\(selectedSubject.shortNameZh) · \(node.title)")
                             coordinator.selectedTab = .timer
@@ -676,5 +727,19 @@ struct KnowledgeMapView: View {
         dragDelta = .zero
         zoomScale = 0.88
         pinchDelta = 1.0
+    }
+}
+
+private struct MapCardTransitionSource: ViewModifier {
+    let namespace: Namespace.ID
+    let reduceMotion: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *), !reduceMotion {
+            content.matchedTransitionSource(id: "map-card", in: namespace)
+        } else {
+            content
+        }
     }
 }

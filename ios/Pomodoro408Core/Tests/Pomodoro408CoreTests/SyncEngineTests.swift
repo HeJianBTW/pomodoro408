@@ -369,7 +369,7 @@ struct SyncEngineTests {
                 let s = StudySessionDTO(
                     id: UUID().uuidString.lowercased(),
                     subject: cat.subject,
-                    topicTag: "\(cat.subject.shortNameZh) · \(node.title)",
+                    topicTag: "\(cat.subject.shortNameZh) · \(cat.chapters.first { $0.nodes.contains(node) }!.title) · \(node.title)",
                     mode: .STOPWATCH,
                     status: .COMPLETED,
                     plannedMinutes: 0,
@@ -384,6 +384,34 @@ struct SyncEngineTests {
                 #expect(progress[node.id]?.state == .learned, "Node \(node.id) (\(node.title)) failed self-title match")
             }
         }
+    }
+
+    @Test("Independent review cards light matching 408 nodes and link the card")
+    func independentReviewCardProgress() throws {
+        #expect(KnowledgeMap408.catalog(for: .CN).allNodes.count == 78)
+        let node = try #require(KnowledgeMap408.catalog(for: .CN).allNodes.first { $0.title == "连接管理" })
+        let card = ReviewCardDTO(
+            id: "card-1",
+            subject: .CN,
+            title: node.title,
+            rawNote: nil,
+            reviewHtml: nil,
+            reviewStatus: .PENDING,
+            reviewCount: 0,
+            createdAt: "2026-12-06T00:00:00.000Z",
+            updatedAt: "2026-12-06T00:00:00.000Z"
+        )
+        let pending = KnowledgeMap408.resolveProgress(for: .CN, sessions: [], reviewCards: [card])
+        #expect(pending[node.id]?.state == .learned)
+        #expect(pending[node.id]?.linkedCardIds == [card.id])
+        #expect(pending[node.id]?.linkedSessionIds.isEmpty == true)
+
+        var reviewedCard = card
+        reviewedCard.reviewStatus = .REVIEWED
+        reviewedCard.reviewCount = 2
+        let reviewed = KnowledgeMap408.resolveProgress(for: .CN, sessions: [], reviewCards: [reviewedCard])
+        #expect(reviewed[node.id]?.state == .reviewed)
+        #expect(reviewed[node.id]?.reviewCount == 2)
     }
 
     @Test("Mid-flight edit on previously SYNCED record is preserved and uploaded next round")
