@@ -659,7 +659,7 @@ private struct SwipeableReviewDeckCard: View {
             }
         }
         .scaleEffect(reduceMotion ? 1 : scale)
-        .rotationEffect(.degrees(isActive && !reduceMotion ? 6 * min(max(dragOffsetX / 170, -1), 1) : 0))
+        .rotationEffect(.degrees(isActive && !reduceMotion ? 6 * Double(min(max(dragOffsetX / 170, -1), 1)) : 0))
         .offset(x: isActive && !reduceMotion ? dragOffsetX : 0)
         .opacity(opacity)
         .animation(.easeOut(duration: 0.12), value: standbyReady)
