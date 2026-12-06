@@ -103,5 +103,9 @@ pomodoro.example.com {
 ## 原生 MCP 端点
 
 - Endpoint：`POST /mcp`（需携带 `Authorization: Bearer <APP_API_TOKEN>` 与 `Accept: application/json, text/event-stream`）
-- Tools（9 个）：`get_study_summary`、`list_study_sessions`、`log_study_session`、`update_study_session`、`delete_study_session`、`list_study_tasks`、`create_study_task`、`update_study_task`、`get_subject_weakness_report`
+- 基础 Tools（9 个）：`get_study_summary`、`list_study_sessions`、`log_study_session`、`update_study_session`、`delete_study_session`、`list_study_tasks`、`create_study_task`、`update_study_task`、`get_subject_weakness_report`
 - Resource（1 个）：`pomodoro408://subjects`
+
+- 复习兼容 Tools（3 个）：`get_session_review_html`、`save_session_review_html`、`mark_session_reviewed`。
+- 独立复习卡 Tools（6 个）：`create_review_card`、`list_review_cards`、`get_review_card`、`update_review_card`、`mark_review_card`、`delete_review_card`。导入独立卡不创建学习记录或累计学习时长。
+- 当前共 18 个工具。交付验证结果与未解决问题见 [验收记录](docs/ACCEPTANCE.md)。

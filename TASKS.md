@@ -3,9 +3,9 @@
 > 按 `PRD.md` 与 `TechStack.md` 章节顺序拆分；续跑以本文件为准，逐条完成、测试、过审、提交。
 
 ## 假设记录
-- 本机环境已确认：OpenJDK 17 可用（Maven 默认运行在 Java 27，执行 `mvn test` 时显式指定 JDK 17 `JAVA_HOME`）；Swift 6.4.2 可用；未安装完整 Xcode.app、`xcodegen`、`docker`。
+- 2026-12-06 环境复核：JDK 17、Swift、完整 Xcode.app 与 xcodegen 可用；docker 命令不可用。Maven 测试显式指定 JDK 17。
 - 无 Xcode/Docker 时：`Pomodoro408App`、`Pomodoro408Widgets`、`ios/project.yml` 与 `deploy/*` 做严格静态审查并在交付验收表注明未验证边界。
-- 当前 git 仓库未配置 remote，每条完成后执行本地 `git commit`。
+- 当前仓库已配置 origin，每条提交后推送 origin/main。
 - Spring Boot 版本取 `3.5.7`，Spring AI BOM 取 `1.1.0`（若 Maven Central 补丁版本有差异，以实际可解析的最新 `1.1.x` 稳定版为准并记录）。
 
 ## 执行清单
@@ -198,3 +198,16 @@
 - 未解决 P2：元数据只有“网络层”、正文只有“拥塞控制”时，唯一章节限定不能作为跨字段回退，导致无进度和卡片入口。
 - 未解决 P2：旧标签 PDU、协议三要素、物理层编码、极限容量尚未映射到对应新叶子，旧学习进度会遗漏。
 - 终审实际执行了当前 Core 探针、目录比对与 git diff --check，未重跑全套测试或模拟器操作；已有日志为 Core 34 项通过、后端 41 项通过、Simulator Debug 构建成功。
+
+### T13 本地验收与部署边界
+- 本轮重新运行后端 mvn test：41 项通过；Core swift test：34 项通过；含 Widget 的 Simulator Debug xcodebuild 成功。
+- T05McpTest 在随机端口真实 HTTP 服务上执行 initialize、initialized、tools/list、全部 18 个现有工具与 resources/list/read；本轮全量后端测试包含此用例。
+- 本机 docker 命令不可用，未运行 Alpine 容器迁移/重启实测。部署配置已静态读取，不能声称容器通过。
+- 仓库 README 仅提供示例生产域名，尚无已确认的生产地址、运行服务与数据库路径，生产部署和备份“信息不足”。未操作线上数据库，也未按 1 分钟时长删除任何记录。
+- T11/T12 的终审缺陷保持 `[!]`，整体不可标为全部验收通过。验收表保存至 docs/ACCEPTANCE.md。
+- 按既有自行审核授权，由主 agent 形成收尾判断；未取得指定顾问的独立终审结论。等待 T13 文档与证据范围复审。
+
+### T13 文档复审修订
+- 第 1 轮复审核对测试计数、HTTP MCP 调用范围和构建结果一致，提出两处记录补充；已修订，无需新增测试。
+- 验收表明确本轮未核实 xcodegen 重新生成工程，并补记独立卡空来源、关联卡来源 ID、迁移后学习记录条数/120 秒原始计时事实。
+- 本次提交仅保存本地验收证据与未完成边界，T13 保持 `[ ]`；没有把本地验证或文档复审视为生产部署完成。
