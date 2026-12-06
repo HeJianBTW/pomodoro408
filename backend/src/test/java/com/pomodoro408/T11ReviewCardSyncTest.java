@@ -365,4 +365,41 @@ class T11ReviewCardSyncTest {
         assertThat(sessionAfter.updatedAt()).isEqualTo(sessionBefore.updatedAt());
         assertThat(sessionAfter.syncSeq()).isGreaterThan(sessionBefore.syncSeq());
     }
+
+    @Test
+    void migratedIdReplayConfirmsCanonicalVersionBeforeFollowingUndo() throws Exception {
+        String source = UUID.randomUUID().toString();
+        createSession(source);
+        var canonical = cards.create(new CreateCard(UUID.randomUUID().toString(), source, Subject.CN,
+                "TCP", "TCP", "server note", "<p>server body</p>"));
+        long cursor = syncSequence.currentSeq();
+        var mark = new java.util.HashMap<>(upload(canonical, com.pomodoro408.domain.UtcTime.nowString()));
+        mark.put("id", source);
+        mark.put("reviewOnlyUpdate", true);
+        mark.put("reviewStatus", "REVIEWED");
+        mark.put("reviewCount", 1);
+        mark.put("lastReviewedAt", com.pomodoro408.domain.UtcTime.nowString());
+        var committed = post(payload(cursor, cursor, List.of(mark)));
+        assertThat(committed.statusCode()).isEqualTo(200);
+        long committedCursor = syncSequence.currentSeq();
+
+        var retry = mapper.readTree(post(payload(cursor, cursor, List.of(mark))).body());
+        assertThat(retry.get("acceptedReviewCardIds").get(0).asText()).isEqualTo(source);
+        assertThat(retry.get("reviewCards").get(0).get("id").asText()).isEqualTo(canonical.id());
+        assertThat(syncSequence.currentSeq()).isEqualTo(committedCursor);
+        var confirmed = cardRepository.find(canonical.id()).orElseThrow();
+        var undo = new java.util.HashMap<>(upload(confirmed, com.pomodoro408.domain.UtcTime.nowString()));
+        undo.put("reviewOnlyUpdate", true);
+        undo.put("reviewStatus", "PENDING");
+        undo.put("reviewCount", 0);
+        undo.put("lastReviewedAt", null);
+        var undone = mapper.readTree(post(payload(committedCursor, committedCursor, List.of(undo))).body());
+        assertThat(undone.get("acceptedReviewCardIds").get(0).asText()).isEqualTo(canonical.id());
+        var saved = cardRepository.find(canonical.id()).orElseThrow();
+        assertThat(saved.reviewStatus()).isEqualTo(ReviewStatus.PENDING);
+        assertThat(saved.reviewCount()).isZero();
+        assertThat(saved.lastReviewedAt()).isNull();
+        assertThat(saved.reviewHtml()).isEqualTo("<p>server body</p>");
+        assertThat(sessions.getSession(source).reviewStatus()).isEqualTo(ReviewStatus.PENDING);
+    }
 }

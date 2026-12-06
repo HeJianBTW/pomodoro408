@@ -232,3 +232,12 @@ pomodoro408/
 - `/api/v1/sync` 接受成对出现的 `reviewCardsAfterSeq` 与 `reviewCards`，返回 `acceptedReviewCardIds` 与 `reviewCards` 增量及冲突权威行。卡片复用全局 sync_seq，iOS 单独持久化卡片拉取游标，首次从 0 拉取；旧请求省略卡片字段时跳过卡片增量查询。旧服务器响应缺少 `reviewCards` 时，客户端不得推进独立卡片游标。
 - 卡片同步传输正文与原始笔记供离线查看。普通冲突按 `updatedAt` 合并，陈旧上传返回服务端卡片；离线复习动作标记 `reviewOnlyUpdate` 并携带 `reviewBaseSeq`，服务端按 `review_state_seq` 判断客户端是否已应用当前复习状态。Review-only 上传只合并复习状态、次数和时间，保留服务端正文与卡片字段。过期重传不能回滚较新的 REST 或同步复习；重复状态不分配新序列，若本地卡片字段陈旧则响应当前服务端卡片。墓碑不能复活，来源关联不能改写。来源卡片同步复习字段时同事务桥接旧 session，保留 `session.updated_at`。
 - iOS 新建 `LocalReviewCard` SwiftData 实体；启动时把旧 session 中的复习历史迁成本地卡片，不删除学习记录。已同步旧 session 的迁移卡先标为已同步，由首次独立卡片增量拉取获取服务端权威标题、原始笔记和正文；迁移标题最多 120 个 Unicode 码点，迁移卡片版本未知，未同步旧 session 的迁移复习状态按 review-only 更新处理。切换服务地址时重置全部本地卡片行版本。复习页和已复习详情在无正文、无笔记时都显示卡片标题；时长、记录和统计仍读取 `LocalStudySession`。
+
+- iOS 在发送复习卡前持久保存未确认 DTO 与上传时的 localRevision；网络失败保留快照，后续本地撤销不替换该快照。重连先重放旧快照，确认后才将较新的本地 revision 衔接到权威行版本并继续同步。accepted IDs 按上传 ID 核对，服务端规范 ID 通过来源关联归并；仅定位到具体记录的客户端错误清除对应快照；无记录 ID 的整批 4xx 保留未确认复习快照。切换服务身份时清除旧快照，协议与主机按大小写不敏感比较，路径保留大小写。撤销快照保存本次 mark 后的复习状态、次数和时间，执行前必须仍与当前卡片一致，不能撤销已被其他操作替换的复习。
+
+- 每轮同步在 MainActor 上同时捕获服务地址与存储代际；代际随快照、成功结果和失败结果传递，不匹配时禁止请求或落库。切服重置在独立 ModelContext 提交成功后更新本地缓存、启用并保存新地址，失败保留旧地址与旧状态。服务身份保留 percentEncodedPath 的编码与大小写，仅移除末尾字面量斜线。
+- 撤销快照保存原始 sourceSessionId；规范 ID 归并后按该来源找到原卡，再核对 mark 的状态、次数和时间。撤销结果区分成功、永久失效和保存失败；永久失效弹出栈顶并提示，保存失败保留栈顶可重试。
+
+- 设置页服务器地址先写入本地草稿；点击“保存服务器地址”或“完成”时经 submitServerAddress 校验完整 http/https 地址后才切服，空地址提交用于停用云端。同一服务身份不重置；测试连接使用草稿地址，不提交切服。
+
+- 本地 JSON 备份导出 exportedAt、tasks、sessions、reviewCards；卡片从 LocalReviewCard 当前值读取，包含独立卡、来源关联、正文、墓碑与尚未同步的复习状态，不从旧 session 复习字段重建。

@@ -1,12 +1,15 @@
 import Foundation
 import Pomodoro408Core
 import SwiftData
+import os
 
 @MainActor
 final class SwiftDataSyncStore: SyncLocalStore {
     private let modelContext: ModelContext
-    private var generation: Int = 0
+    private(set) var generation: Int = 0
     private var activeRunGeneration: Int = 0
+    private(set) var needsReviewCardResync = false
+    private static let log = Logger(subsystem: "com.pomodoro408", category: "ReviewCardSync")
 
     init(modelContext: ModelContext) {
         self.modelContext = modelContext
@@ -16,37 +19,63 @@ final class SwiftDataSyncStore: SyncLocalStore {
     func resetCursorForServerChange() -> String? {
         generation += 1
         do {
-            if let meta = try fetchMetadata() {
-                meta.lastSyncSeq = 0
-                meta.reviewCardsAfterSeq = 0
-                meta.lastSyncAt = nil
-                meta.lastError = nil
-            }
+            let metadata = try fetchMetadata()
             let pending = SyncState.PENDING.rawValue
             let sessions = try modelContext.fetch(FetchDescriptor<LocalStudySession>(
                 predicate: #Predicate { $0.syncStateRaw == pending }
             ))
-            for session in sessions {
+            let cards = try modelContext.fetch(FetchDescriptor<LocalReviewCard>())
+            try modelContext.save()
+            let transaction = ModelContext(modelContext.container)
+            transaction.autosaveEnabled = false
+            let stagedMetadata = try transaction.fetch(FetchDescriptor<LocalSyncMetadata>()).first
+            stagedMetadata?.lastSyncSeq = 0
+            stagedMetadata?.reviewCardsAfterSeq = 0
+            stagedMetadata?.lastSyncAt = nil
+            stagedMetadata?.lastError = nil
+            let stagedSessions = try transaction.fetch(FetchDescriptor<LocalStudySession>(
+                predicate: #Predicate { $0.syncStateRaw == pending }
+            ))
+            for session in stagedSessions {
                 session.syncSeq = nil
                 session.localRevision += 1
             }
-            let cards = try modelContext.fetch(FetchDescriptor<LocalReviewCard>())
+            let stagedCards = try transaction.fetch(FetchDescriptor<LocalReviewCard>())
+            for card in stagedCards {
+                card.syncSeq = nil
+                card.reviewBaseSeq = nil
+                card.unconfirmedUpload = nil
+                card.unconfirmedUploadRevision = nil
+                if card.syncState == .PENDING { card.localRevision += 1 }
+            }
+            try transaction.save()
+            metadata?.lastSyncSeq = 0
+            metadata?.reviewCardsAfterSeq = 0
+            metadata?.lastSyncAt = nil
+            metadata?.lastError = nil
+            let sessionRevisions = Dictionary(uniqueKeysWithValues: stagedSessions.map { ($0.id, $0.localRevision) })
+            for session in sessions {
+                session.syncSeq = nil
+                session.localRevision = sessionRevisions[session.id]!
+            }
+            let cardRevisions = Dictionary(uniqueKeysWithValues: stagedCards.map { ($0.id, $0.localRevision) })
             for card in cards {
                 card.syncSeq = nil
                 card.reviewBaseSeq = nil
-                if card.syncState == .PENDING {
-                    card.localRevision += 1
-                }
+                card.unconfirmedUpload = nil
+                card.unconfirmedUploadRevision = nil
+                card.localRevision = cardRevisions[card.id]!
             }
-            try modelContext.save()
             return nil
         } catch {
-            modelContext.rollback()
             return error.localizedDescription
         }
     }
 
-    func loadSyncSnapshot() async throws -> LocalSyncSnapshot {
+    func loadSyncSnapshot(expectedGeneration: Int? = nil) async throws -> LocalSyncSnapshot {
+        if let expectedGeneration, expectedGeneration != generation {
+            throw CancellationError()
+        }
         activeRunGeneration = generation
         let meta = try fetchMetadata()
         let pendingRaw = SyncState.PENDING.rawValue
@@ -67,12 +96,24 @@ final class SwiftDataSyncStore: SyncLocalStore {
         let cardDescriptor = FetchDescriptor<LocalReviewCard>(
             predicate: #Predicate { $0.syncStateRaw == pendingRaw }
         )
-        let pendingReviewCards = try modelContext.fetch(cardDescriptor).map {
-            PendingReviewCardSnapshot(dto: $0.toDTO(), localRevision: $0.localRevision)
+        let pendingCards = try modelContext.fetch(cardDescriptor)
+        let pendingReviewCards = try pendingCards.map { card in
+            if let data = card.unconfirmedUpload, let revision = card.unconfirmedUploadRevision {
+                Self.log.info("Replay unconfirmed review upload id=\(card.id) revision=\(revision)")
+                return PendingReviewCardSnapshot(dto: try JSONDecoder().decode(ReviewCardDTO.self, from: data),
+                                                 localRevision: revision)
+            }
+            let dto = card.toDTO()
+            card.unconfirmedUpload = try JSONEncoder().encode(dto)
+            card.unconfirmedUploadRevision = card.localRevision
+            Self.log.info("Persist review upload id=\(card.id) revision=\(card.localRevision)")
+            return PendingReviewCardSnapshot(dto: dto, localRevision: card.localRevision)
         }
+        try modelContext.save()
 
         return LocalSyncSnapshot(
             lastSyncSeq: meta?.lastSyncSeq ?? 0,
+            storeGeneration: generation,
             pendingTasks: pendingTasks,
             pendingSessions: pendingSessions,
             reviewCardsAfterSeq: meta?.reviewCardsAfterSeq ?? 0,
@@ -83,6 +124,9 @@ final class SwiftDataSyncStore: SyncLocalStore {
     func applySyncResult(_ payload: SyncApplyPayload) async throws {
         // Discard stale response if server URL changed mid-flight.
         guard activeRunGeneration == generation else { return }
+        needsReviewCardResync = false
+
+        if let expected = payload.storeGeneration, expected != generation { return }
 
         let existingMeta = try fetchMetadata()
 
@@ -185,9 +229,19 @@ final class SwiftDataSyncStore: SyncLocalStore {
                         if uploadedRev == nil || existing.localRevision > uploadedRev! {
                             if let uploadedRev,
                                existing.localRevision > uploadedRev,
-                               payload.response.acceptedReviewCardIds.contains(serverCard.id) {
+                               payload.response.acceptedReviewCardIds.contains(existing.id) {
+                                let uploadedId = existing.id
+                                existing.id = serverCard.id
                                 existing.syncSeq = serverCard.syncSeq
                                 existing.reviewBaseSeq = serverCard.syncSeq
+                                needsReviewCardResync = true
+                                Self.log.info("Rebase later local review id=\(serverCard.id) revision=\(existing.localRevision)")
+                                cardById.removeValue(forKey: uploadedId)
+                                cardById[serverCard.id] = existing
+                            }
+                            if uploadedRev != nil {
+                                existing.unconfirmedUpload = nil
+                                existing.unconfirmedUploadRevision = nil
                             }
                             continue
                         }
@@ -201,6 +255,8 @@ final class SwiftDataSyncStore: SyncLocalStore {
                         cardById[serverCard.id] = inserted
                     } else {
                         existing.apply(from: serverCard)
+                        existing.unconfirmedUpload = nil
+                        existing.unconfirmedUploadRevision = nil
                         existing.syncState = .SYNCED
                     }
                 } else {
@@ -213,6 +269,8 @@ final class SwiftDataSyncStore: SyncLocalStore {
             for (id, uploadedRev) in payload.uploadedReviewCardRevisions {
                 guard let local = cardById[id], local.localRevision == uploadedRev else { continue }
                 if payload.response.acceptedReviewCardIds.contains(id) {
+                    local.unconfirmedUpload = nil
+                    local.unconfirmedUploadRevision = nil
                     local.syncState = .SYNCED
                 }
             }
@@ -235,9 +293,11 @@ final class SwiftDataSyncStore: SyncLocalStore {
         sessionRevisions: [String: Int],
         reviewCardRevisions: [String: Int],
         message: String,
-        isClientError: Bool
+        isClientError: Bool,
+        storeGeneration: Int? = nil
     ) async throws {
         guard activeRunGeneration == generation else { return }
+        if let storeGeneration, storeGeneration != generation { return }
 
         let existingMeta = try fetchMetadata()
         let taskIds = Set(taskRevisions.keys)
@@ -282,6 +342,8 @@ final class SwiftDataSyncStore: SyncLocalStore {
                     }
                 }
                 for card in matchedReviewCards {
+                    card.unconfirmedUpload = nil
+                    card.unconfirmedUploadRevision = nil
                     if let rev = reviewCardRevisions[card.id], card.localRevision == rev {
                         card.syncState = .FAILED
                     }

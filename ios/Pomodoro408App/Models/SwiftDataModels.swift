@@ -184,6 +184,8 @@ final class LocalReviewCard {
     var deletedAt: String?
     var reviewOnlyUpdate = false
     var reviewBaseSeq: Int64?
+    var unconfirmedUpload: Data?
+    var unconfirmedUploadRevision: Int?
     var localRevision: Int
     var syncStateRaw: String
 

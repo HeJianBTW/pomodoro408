@@ -33,6 +33,7 @@ struct SettingsTabView: View {
     @State private var showExporter = false
     @State private var exportDocument = BackupJSONDocument(data: Data())
     @State private var exportError: String?
+    @State private var serverAddressDraft: String?
 
     private var metadata: LocalSyncMetadata? { syncMetaList.first }
 
@@ -48,12 +49,17 @@ struct SettingsTabView: View {
             Form {
                 Section("云端配置") {
                     TextField("服务器地址（如 https://pomodoro.example.com）", text: Binding(
-                        get: { coordinator.serverBaseURLString },
-                        set: { coordinator.serverBaseURLString = $0 }
+                        get: { serverAddressDraft ?? coordinator.serverBaseURLString },
+                        set: { serverAddressDraft = $0 }
                     ))
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .keyboardType(.URL)
+
+                    Button("保存服务器地址") {
+                        pingResultMessage = coordinator.submitServerAddress(serverAddressDraft ?? coordinator.serverBaseURLString)
+                            ?? "服务器地址已保存"
+                    }
 
                     SecureField("API Token（存 Keychain）", text: $tokenInput)
                         .textInputAutocapitalization(.never)
@@ -75,7 +81,7 @@ struct SettingsTabView: View {
                         isTestingPing = true
                         Task {
                             pingResultMessage = await coordinator.testConnection(
-                                baseURLString: coordinator.serverBaseURLString,
+                                baseURLString: serverAddressDraft ?? coordinator.serverBaseURLString,
                                 token: KeychainTokenStore.loadToken()
                             )
                             isTestingPing = false
@@ -149,7 +155,13 @@ struct SettingsTabView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
+                    Button("完成") {
+                        if let error = coordinator.submitServerAddress(serverAddressDraft ?? coordinator.serverBaseURLString) {
+                            pingResultMessage = error
+                        } else {
+                            dismiss()
+                        }
+                    }
                 }
             }
             .fileExporter(

@@ -55,12 +55,27 @@ targets:
         INFOPLIST_FILE: Pomodoro408Widgets/Info.plist
         SKIP_INSTALL: YES
 
+  Pomodoro408AppTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Pomodoro408AppTests
+    dependencies:
+      - target: Pomodoro408App
+      - package: Pomodoro408Core
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+
 schemes:
   Pomodoro408App:
     build:
       targets:
         Pomodoro408App: all
         Pomodoro408Widgets: all
+    test:
+      targets:
+        - Pomodoro408AppTests
     run:
       config: Debug
     archive:

@@ -50,7 +50,9 @@ struct KnowledgeMapTests {
         for (tag, expected) in [("ARP", "CN.04.08"), ("DHCP", "CN.04.09"),
                                  ("CIDR", "CN.04.07"), ("三次握手", "CN.05.07"),
                                  ("NAT", "CN.04.06"), ("RIP", "CN.04.16"), ("VLAN", "CN.03.18"), ("双绞线", "CN.02.04"), ("光纤", "CN.02.05"), ("时延", "CN.01.04"), ("波特率", "CN.02.01"),
-                                 ("不归零", "CN.02.03"), ("比特填充", "CN.03.06")] {
+                                 ("不归零", "CN.02.03"), ("比特填充", "CN.03.06"),
+                                 ("PDU", "CN.01.05"), ("协议三要素", "CN.01.05"),
+                                 ("物理层编码", "CN.02.03"), ("极限容量", "CN.02.02")] {
             let session = StudySessionDTO(id: "legacy", subject: .CN, topicTag: tag,
                                           mode: .STOPWATCH, status: .COMPLETED, plannedMinutes: 0,
                                           actualSeconds: 600, startedAt: timestamp, endedAt: timestamp,
@@ -129,6 +131,22 @@ struct KnowledgeMapTests {
             #expect(result["CN.05.10"]?.reviewCount == 2)
             #expect(result["CN.04.03"]?.state == .unlearned)
         }
+    }
+
+    @Test func uniqueMetadataChapterProvidesFallbackAcrossFields() {
+        var item = card("课堂笔记", html: "<p>拥塞控制</p>")
+        item.topicTag = "网络层"
+        let network = KnowledgeMap408.resolveProgress(for: .CN, sessions: [], reviewCards: [item])
+        #expect(network["CN.04.03"]?.linkedCardIds == [item.id])
+        #expect(network["CN.05.10"]?.state == .unlearned)
+        item.topicTag = "传输层"
+        let transport = KnowledgeMap408.resolveProgress(for: .CN, sessions: [], reviewCards: [item])
+        #expect(transport["CN.05.10"]?.linkedCardIds == [item.id])
+        #expect(transport["CN.04.03"]?.state == .unlearned)
+        item.topicTag = "网络层与传输层"
+        let ambiguous = KnowledgeMap408.resolveProgress(for: .CN, sessions: [], reviewCards: [item])
+        #expect(ambiguous["CN.04.03"]?.state == .unlearned)
+        #expect(ambiguous["CN.05.10"]?.state == .unlearned)
     }
 
 }

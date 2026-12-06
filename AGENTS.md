@@ -9,6 +9,7 @@
 - 后端全量测试：`cd backend && mvn test`
 - iOS 核心库测试：`cd ios/Pomodoro408Core && swift test`
 - 生成 Xcode 工程（需本机安装 Xcode 与 xcodegen）：`cd ios && xcodegen generate`
+- App SwiftData 回归：生成工程后执行 `cd ios && xcodebuild -project Pomodoro408.xcodeproj -scheme Pomodoro408App -destination 'platform=iOS Simulator,name=iPhone 17 Pro' test`（需对应模拟器）。
 
 ## 红线规则
 - 不提交 `.env`、`secrets.md` 或任何真实 Token / 密钥。

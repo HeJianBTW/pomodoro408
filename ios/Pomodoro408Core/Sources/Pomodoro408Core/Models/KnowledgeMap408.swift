@@ -305,11 +305,12 @@ public enum KnowledgeMap408 {
 
     private static let aliases: [String: [String]] = [
             "CN.01.03": ["电路交换", "报文交换", "分组交换", "arpanet", "阿帕网"],
+            "CN.01.05": ["pdu", "协议三要素"],
             "CN.01.06": ["osi"], "CN.01.07": ["tcp/ip"],
             "CN.02.04": ["双绞线", "同轴电缆"], "CN.02.05": ["光纤"],
             "CN.01.04": ["时延", "带宽"], "CN.02.01": ["波特率", "码元"],
             "CN.03.06": ["比特填充"],
-            "CN.02.02": ["奈奎斯特", "香农"], "CN.02.03": ["曼彻斯特", "nrzi", "基带编码", "不归零", "归零"],
+            "CN.02.02": ["奈奎斯特", "香农", "极限容量"], "CN.02.03": ["曼彻斯特", "nrzi", "基带编码", "物理层编码", "不归零", "归零"],
             "CN.03.08": ["crc"], "CN.03.09": ["海明码"], "CN.03.10": ["停止等待"],
             "CN.03.11": ["gbn", "后退n帧"], "CN.03.12": ["选择重传"],
             "CN.03.14": ["csma/cd", "csma/ca"], "CN.03.16": ["mac帧", "最小帧长"],
@@ -328,7 +329,14 @@ public enum KnowledgeMap408 {
 
     private static func matchedNodeIds(metadata: [String], body: [String], catalog: KnowledgeSubjectCatalog) -> Set<String> {
         let nodes = catalog.allNodes
-        let explicitCongestion = Set(congestionChapters(in: metadata.joined(separator: " ")).values)
+        let metadataText = metadata.joined(separator: " ").lowercased()
+        var explicitCongestion = Set(congestionChapters(in: metadataText).values)
+        if explicitCongestion.isEmpty {
+            if !matchRanges("网络层", in: metadataText).isEmpty { explicitCongestion.insert("CN.04.03") }
+            if !matchRanges("传输层", in: metadataText).isEmpty || !matchRanges("tcp", in: metadataText).isEmpty {
+                explicitCongestion.insert("CN.05.10")
+            }
+        }
         var result: Set<String> = []
         for text in (metadata + body).filter({ !$0.isEmpty }) {
             guard !Task.isCancelled else { return [] }

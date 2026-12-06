@@ -67,6 +67,7 @@ struct ReviewTabView: View {
     @State private var segment: ReviewSegment = .pending
     @State private var deferredOrderIds: [String] = []
     @State private var undoStack: [ReviewUndoAction] = []
+    @State private var undoMessage: String?
     @State private var inspectingCard: LocalReviewCard?
     @State private var isImmersiveReading = false
     @State private var safeAreaTop: CGFloat = 59
@@ -172,6 +173,11 @@ struct ReviewTabView: View {
         }
         .sheet(item: $inspectingCard) { card in
             ReviewReaderSheet(card: card)
+        }
+        .alert("撤销提示", isPresented: Binding(get: { undoMessage != nil }, set: { if !$0 { undoMessage = nil } })) {
+            Button("好") { undoMessage = nil }
+        } message: {
+            Text(undoMessage ?? "")
         }
     }
 
@@ -342,9 +348,15 @@ struct ReviewTabView: View {
         guard let last = undoStack.last else { return }
         switch last {
         case .reviewed(let snapshot):
-            if coordinator.restoreReviewCard(snapshot) {
+            switch coordinator.restoreReviewCard(snapshot) {
+            case .restored:
                 undoStack.removeLast()
                 deferredOrderIds.removeAll { $0 == snapshot.cardId }
+            case .invalidated:
+                undoStack.removeLast()
+                undoMessage = "这次复习已在另一处更新，无法撤销。可继续撤销上一条。"
+            case .failed:
+                undoMessage = coordinator.lastStatusMessage ?? "撤销保存失败，请重试"
             }
         case .deferred(let cardId):
             undoStack.removeLast()

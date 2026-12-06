@@ -48,7 +48,7 @@ actor MockLocalSyncStore: SyncLocalStore {
         reviewCardsAfterSeq = reviewCards
     }
 
-    func loadSyncSnapshot() async throws -> LocalSyncSnapshot {
+    func loadSyncSnapshot(expectedGeneration: Int? = nil) async throws -> LocalSyncSnapshot {
         let pendingTasks = tasks.values
             .filter { $0.syncState == .PENDING }
             .map { PendingTaskSnapshot(dto: $0.dto, localRevision: $0.localRevision) }
@@ -146,7 +146,8 @@ actor MockLocalSyncStore: SyncLocalStore {
         sessionRevisions: [String: Int],
         reviewCardRevisions: [String: Int],
         message: String,
-        isClientError: Bool
+        isClientError: Bool,
+        storeGeneration: Int? = nil
     ) async throws {
         lastError = message
         guard isClientError else { return }

@@ -31,6 +31,7 @@ public struct PendingReviewCardSnapshot: Equatable, Sendable {
 }
 
 public struct LocalSyncSnapshot: Equatable, Sendable {
+    public var storeGeneration: Int?
     public var lastSyncSeq: Int64
     public var pendingTasks: [PendingTaskSnapshot]
     public var pendingSessions: [PendingSessionSnapshot]
@@ -39,11 +40,13 @@ public struct LocalSyncSnapshot: Equatable, Sendable {
 
     public init(
         lastSyncSeq: Int64,
+        storeGeneration: Int? = nil,
         pendingTasks: [PendingTaskSnapshot],
         pendingSessions: [PendingSessionSnapshot],
         reviewCardsAfterSeq: Int64 = 0,
         pendingReviewCards: [PendingReviewCardSnapshot] = []
     ) {
+        self.storeGeneration = storeGeneration
         self.lastSyncSeq = lastSyncSeq
         self.pendingTasks = pendingTasks
         self.pendingSessions = pendingSessions
@@ -57,29 +60,33 @@ public struct SyncApplyPayload: Equatable, Sendable {
     public var uploadedSessionRevisions: [String: Int]
     public var uploadedReviewCardRevisions: [String: Int]
     public var response: SyncResponseDTO
+    public var storeGeneration: Int?
 
     public init(
         uploadedTaskRevisions: [String: Int],
         uploadedSessionRevisions: [String: Int],
         uploadedReviewCardRevisions: [String: Int] = [:],
-        response: SyncResponseDTO
+        response: SyncResponseDTO,
+        storeGeneration: Int? = nil
     ) {
         self.uploadedTaskRevisions = uploadedTaskRevisions
         self.uploadedSessionRevisions = uploadedSessionRevisions
         self.uploadedReviewCardRevisions = uploadedReviewCardRevisions
         self.response = response
+        self.storeGeneration = storeGeneration
     }
 }
 
 public protocol SyncLocalStore: Sendable {
-    func loadSyncSnapshot() async throws -> LocalSyncSnapshot
+    func loadSyncSnapshot(expectedGeneration: Int?) async throws -> LocalSyncSnapshot
     func applySyncResult(_ payload: SyncApplyPayload) async throws
     func markSyncFailure(
         taskRevisions: [String: Int],
         sessionRevisions: [String: Int],
         reviewCardRevisions: [String: Int],
         message: String,
-        isClientError: Bool
+        isClientError: Bool,
+        storeGeneration: Int?
     ) async throws
 }
 
@@ -101,14 +108,14 @@ public actor SyncEngine {
         self.store = store
     }
 
-    public func syncNow(baseURL: URL, token: String) async throws -> SyncOutcome {
+    public func syncNow(baseURL: URL, token: String, expectedStoreGeneration: Int? = nil) async throws -> SyncOutcome {
         guard !inFlight else {
             return .alreadyInFlight
         }
         inFlight = true
         defer { inFlight = false }
 
-        let snapshot = try await store.loadSyncSnapshot()
+        let snapshot = try await store.loadSyncSnapshot(expectedGeneration: expectedStoreGeneration)
         let taskRevisions = Dictionary(
             uniqueKeysWithValues: snapshot.pendingTasks.map { ($0.dto.id, $0.localRevision) }
         )
@@ -133,7 +140,8 @@ public actor SyncEngine {
                 uploadedTaskRevisions: taskRevisions,
                 uploadedSessionRevisions: sessionRevisions,
                 uploadedReviewCardRevisions: reviewCardRevisions,
-                response: response
+                response: response,
+                storeGeneration: snapshot.storeGeneration
             )
             try await store.applySyncResult(payload)
             return .synced(response)
@@ -146,7 +154,8 @@ public actor SyncEngine {
                     sessionRevisions: [:],
                     reviewCardRevisions: [:],
                     message: msg,
-                    isClientError: false
+                    isClientError: false,
+                    storeGeneration: snapshot.storeGeneration
                 )
                 return .unauthorized(msg)
             case .clientError(let status, let code, let msg, let details):
@@ -157,7 +166,8 @@ public actor SyncEngine {
                         sessionRevisions: [:],
                         reviewCardRevisions: [:],
                         message: msg,
-                        isClientError: false
+                        isClientError: false,
+                        storeGeneration: snapshot.storeGeneration
                     )
                     return .clientError(statusCode: status, code: code, message: msg)
                 }
@@ -179,24 +189,27 @@ public actor SyncEngine {
                             sessionRevisions: failedSessions,
                             reviewCardRevisions: failedReviewCards,
                             message: msg,
-                            isClientError: true
+                            isClientError: true,
+                            storeGeneration: snapshot.storeGeneration
                         )
                     } else {
                         try await store.markSyncFailure(
                             taskRevisions: taskRevisions,
                             sessionRevisions: sessionRevisions,
-                            reviewCardRevisions: reviewCardRevisions,
+                            reviewCardRevisions: [:],
                             message: msg,
-                            isClientError: true
+                            isClientError: true,
+                            storeGeneration: snapshot.storeGeneration
                         )
                     }
                 } else {
                     try await store.markSyncFailure(
                         taskRevisions: taskRevisions,
                         sessionRevisions: sessionRevisions,
-                        reviewCardRevisions: reviewCardRevisions,
+                        reviewCardRevisions: [:],
                         message: msg,
-                        isClientError: true
+                        isClientError: true,
+                        storeGeneration: snapshot.storeGeneration
                     )
                 }
                 return .clientError(statusCode: status, code: code, message: msg)
@@ -206,7 +219,8 @@ public actor SyncEngine {
                     sessionRevisions: sessionRevisions,
                     reviewCardRevisions: reviewCardRevisions,
                     message: msg,
-                    isClientError: false
+                    isClientError: false,
+                    storeGeneration: snapshot.storeGeneration
                 )
                 return .retryableError(msg)
             case .networkUnavailable(let msg), .decodingError(let msg), .invalidURL(let msg):
@@ -215,7 +229,8 @@ public actor SyncEngine {
                     sessionRevisions: sessionRevisions,
                     reviewCardRevisions: reviewCardRevisions,
                     message: msg,
-                    isClientError: false
+                    isClientError: false,
+                    storeGeneration: snapshot.storeGeneration
                 )
                 return .retryableError(msg)
             }

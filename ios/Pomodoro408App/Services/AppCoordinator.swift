@@ -20,9 +20,18 @@ enum AutoSyncBannerState: Equatable {
 
 struct ReviewUndoSnapshot: Equatable {
     let cardId: String
+    let sourceSessionId: String?
     let previousStatus: ReviewStatus?
     let previousCount: Int
     let previousLastReviewedAt: String?
+    let markedCount: Int
+    let markedAt: String
+}
+
+enum ReviewRestoreResult: Equatable {
+    case restored
+    case invalidated
+    case failed
 }
 
 @MainActor
@@ -45,7 +54,7 @@ final class AppCoordinator {
     let modelContext: ModelContext
     private let timerEngine = TimerEngine()
     private let transport: any SyncTransport
-    private let syncStore: SwiftDataSyncStore
+    let syncStore: SwiftDataSyncStore
     private let syncEngine: SyncEngine
     private let liveActivityManager = LiveActivityManager()
     private static let migrationLog = Logger(subsystem: "com.pomodoro408", category: "ReviewCardMigration")
@@ -57,14 +66,16 @@ final class AppCoordinator {
 
     var serverBaseURLString: String {
         didSet {
-            UserDefaults.standard.set(serverBaseURLString, forKey: Self.baseURLKey)
             let normalized = Self.normalizeServerURL(serverBaseURLString)
             if normalized != lastCommittedServerURL {
-                lastCommittedServerURL = normalized
                 if let error = syncStore.resetCursorForServerChange() {
+                    serverBaseURLString = oldValue
                     lastStatusMessage = "重置同步游标失败：\(error)"
+                    return
                 }
+                lastCommittedServerURL = normalized
             }
+            UserDefaults.standard.set(serverBaseURLString, forKey: Self.baseURLKey)
         }
     }
 
@@ -168,9 +179,29 @@ final class AppCoordinator {
     }
 
     private static func normalizeServerURL(_ raw: String) -> String {
-        raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            .lowercased()
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard var components = URLComponents(string: trimmed) else { return trimmed }
+        components.scheme = components.scheme?.lowercased()
+        components.host = components.host?.lowercased()
+        while components.percentEncodedPath.hasSuffix("/") { components.percentEncodedPath.removeLast() }
+        return components.string ?? trimmed
+    }
+
+    func submitServerAddress(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            guard let components = URLComponents(string: trimmed),
+                  let scheme = components.scheme?.lowercased(), ["http", "https"].contains(scheme),
+                  let host = components.host, !host.isEmpty, components.url != nil else {
+                return "请输入完整的 http 或 https 服务器地址"
+            }
+        }
+        guard Self.normalizeServerURL(trimmed) != Self.normalizeServerURL(serverBaseURLString) else { return nil }
+        serverBaseURLString = trimmed
+        guard Self.normalizeServerURL(serverBaseURLString) == Self.normalizeServerURL(trimmed) else {
+            return lastStatusMessage ?? "保存服务器地址失败"
+        }
+        return nil
     }
 
     func selectTask(_ name: String) {
@@ -407,11 +438,17 @@ final class AppCoordinator {
             }
 
             do {
-                let outcome = try await syncEngine.syncNow(baseURL: url, token: token)
+                let generation = syncStore.generation
+                let outcome = try await syncEngine.syncNow(baseURL: url, token: token, expectedStoreGeneration: generation)
+                if generation != syncStore.generation {
+                    currentSilent = true
+                    continue
+                }
                 switch outcome {
                 case .alreadyInFlight:
                     syncPendingResync = true
                 case .synced:
+                    syncPendingResync = syncPendingResync || syncStore.needsReviewCardResync
                     autoSyncState = .synced
                     if !currentSilent {
                         lastStatusMessage = "已同步到云端"
@@ -435,6 +472,13 @@ final class AppCoordinator {
                     }
                     return
                 }
+            } catch is CancellationError {
+                if Task.isCancelled {
+                    autoSyncState = .idle
+                    return
+                }
+                currentSilent = true
+                continue
             } catch {
                 autoSyncState = .failed("同步异常")
                 if !currentSilent {
@@ -462,13 +506,15 @@ final class AppCoordinator {
             var exportedAt: String
             var tasks: [StudyTaskDTO]
             var sessions: [StudySessionDTO]
+            var reviewCards: [ReviewCardDTO]
         }
         let tasks = try modelContext.fetch(FetchDescriptor<LocalStudyTask>()).map { $0.toDTO() }
         let sessions = try modelContext.fetch(FetchDescriptor<LocalStudySession>()).map { $0.toDTO() }
         let payload = LocalBackupPayload(
             exportedAt: try UtcTimestamp.format(Date()),
             tasks: tasks,
-            sessions: sessions
+            sessions: sessions,
+            reviewCards: try modelContext.fetch(FetchDescriptor<LocalReviewCard>()).map { $0.toDTO() }
         )
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -551,13 +597,16 @@ final class AppCoordinator {
                   card.reviewStatus != .REVIEWED else {
                 return nil
             }
+            let now = try UtcTimestamp.format(Date())
             let snapshot = ReviewUndoSnapshot(
                 cardId: card.id,
+                sourceSessionId: card.sourceSessionId,
                 previousStatus: card.reviewStatus,
                 previousCount: card.reviewCount,
-                previousLastReviewedAt: card.lastReviewedAt
+                previousLastReviewedAt: card.lastReviewedAt,
+                markedCount: card.reviewCount + 1,
+                markedAt: now
             )
-            let now = try UtcTimestamp.format(Date())
             card.reviewStatus = .REVIEWED
             card.reviewCount += 1
             card.lastReviewedAt = now
@@ -577,13 +626,19 @@ final class AppCoordinator {
     }
 
     @discardableResult
-    func restoreReviewCard(_ snapshot: ReviewUndoSnapshot) -> Bool {
+    func restoreReviewCard(_ snapshot: ReviewUndoSnapshot) -> ReviewRestoreResult {
         let cardId = snapshot.cardId
+        let sourceId = snapshot.sourceSessionId
         do {
             let desc = FetchDescriptor<LocalReviewCard>(
-                predicate: #Predicate { $0.id == cardId && $0.deletedAt == nil }
+                predicate: #Predicate { ($0.id == cardId || (sourceId != nil && $0.sourceSessionId == sourceId)) && $0.deletedAt == nil }
             )
-            guard let card = try modelContext.fetch(desc).first else { return false }
+            guard let card = try modelContext.fetch(desc).first else { return .invalidated }
+            guard card.reviewStatus == .REVIEWED, card.reviewCount == snapshot.markedCount,
+                  card.lastReviewedAt == snapshot.markedAt else {
+                lastStatusMessage = "复习状态已在另一处更新，本次撤销已失效"
+                return .invalidated
+            }
             let now = try UtcTimestamp.format(Date())
             card.reviewStatus = snapshot.previousStatus ?? .PENDING
             card.reviewCount = max(0, snapshot.previousCount)
@@ -595,11 +650,11 @@ final class AppCoordinator {
             card.syncState = .PENDING
             try modelContext.save()
             triggerAutoSync()
-            return true
+            return .restored
         } catch {
             modelContext.rollback()
             lastStatusMessage = "撤回复习状态失败：\(error.localizedDescription)"
-            return false
+            return .failed
         }
     }
 
