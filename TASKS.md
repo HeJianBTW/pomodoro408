@@ -269,3 +269,4 @@
 ### GitHub IPA 编译兼容修复
 - 用户指出失败通知；核对 run 47680204155 确认 GitHub Xcode 26.6 在 ReviewTabView.swift:662 报乘法运算符类型歧义。此前本机 Release 编译通过不代表 GitHub 编译通过，latest 资产仍停在 7ba5c93。
 - 将复习卡旋转比例显式转为 Double，与 Angle.degrees 参数一致。本机 iphoneos Release 重新编译通过，git diff --check 通过；推送后等待 GitHub 实际构建与发布结果。
+- GitHub run 47681224945 实际 success，用时 2m37s；Release IPA 构建、打包与 latest 发布全部通过。latest 已更新到 07413bf，资产 SHA256 a7b3f42eaf538f9c30b67d17e26002881494b0c7dfa9ec85fff6cb1e8ac66009。
