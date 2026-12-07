@@ -9,11 +9,13 @@ public enum KnowledgeMasteryState: String, Codable, Sendable, Hashable {
 public struct KnowledgeNode: Identifiable, Hashable, Sendable {
     public let id: String
     public let title: String
+    public let subtitle: String?
     public let keywords: [String]
 
-    public init(id: String, title: String, keywords: [String]) {
+    public init(id: String, title: String, subtitle: String? = nil, keywords: [String]) {
         self.id = id
         self.title = title
+        self.subtitle = subtitle
         self.keywords = keywords
     }
 }
@@ -65,94 +67,106 @@ public enum KnowledgeMap408 {
             subject: .CN,
             chapters: [
                 KnowledgeChapter(id: "CN.01", indexLabel: "01", title: "计算机网络体系结构", nodes: [
-                    KnowledgeNode(id: "CN.01.01", title: "网络的概念与功能", keywords: ["网络的概念与功能"]),
-                    KnowledgeNode(id: "CN.01.02", title: "网络组成与分类", keywords: ["网络组成与分类"]),
-                    KnowledgeNode(id: "CN.01.03", title: "交换方式", keywords: ["交换方式"]),
-                    KnowledgeNode(id: "CN.01.04", title: "性能指标", keywords: ["性能指标"]),
-                    KnowledgeNode(id: "CN.01.05", title: "分层、协议与接口", keywords: ["分层、协议与接口"]),
-                    KnowledgeNode(id: "CN.01.06", title: "OSI 参考模型", keywords: ["OSI 参考模型"]),
-                    KnowledgeNode(id: "CN.01.07", title: "TCP/IP 参考模型", keywords: ["TCP/IP 参考模型"])
+                    KnowledgeNode(id: "CN.01.01", title: "计算机网络的概念", subtitle: "自治计算机集合", keywords: ["计算机网络的概念", "网络的概念"]),
+                    KnowledgeNode(id: "CN.01.02", title: "计算机网络的组成", subtitle: "硬件、软件、协议", keywords: ["计算机网络的组成", "网络组成"]),
+                    KnowledgeNode(id: "CN.01.03", title: "计算机网络的功能", subtitle: "数据通信、资源共享、分布式处理、提高可靠性、负载均衡", keywords: ["计算机网络的功能", "网络的功能"]),
+                    KnowledgeNode(id: "CN.01.04", title: "电路交换", subtitle: "建立连接、传输数据、释放连接", keywords: ["电路交换"]),
+                    KnowledgeNode(id: "CN.01.05", title: "报文交换", subtitle: "存储转发、无需建立连接", keywords: ["报文交换"]),
+                    KnowledgeNode(id: "CN.01.06", title: "分组交换", subtitle: "存储转发、限制报文长度", keywords: ["分组交换"]),
+                    KnowledgeNode(id: "CN.01.07", title: "计算机网络分类", subtitle: "广域网、城域网、局域网、个人区域网", keywords: ["计算机网络分类", "网络分类"]),
+                    KnowledgeNode(id: "CN.01.08", title: "速率", subtitle: "数据传输速率 (b/s)", keywords: ["数据传输速率", "比特率"]),
+                    KnowledgeNode(id: "CN.01.09", title: "带宽", subtitle: "最高数据传输率 (Hz / b/s)", keywords: ["带宽"]),
+                    KnowledgeNode(id: "CN.01.10", title: "吞吐量", subtitle: "实际数据量", keywords: ["吞吐量"]),
+                    KnowledgeNode(id: "CN.01.11", title: "时延", subtitle: "发送时延、传播时延、处理时延、排队时延", keywords: ["时延", "发送时延", "传播时延", "排队时延"]),
+                    KnowledgeNode(id: "CN.01.12", title: "往返时延 (RTT)", subtitle: "从数据发出到收到确认", keywords: ["往返时延", "往返时间", "rtt"]),
+                    KnowledgeNode(id: "CN.01.13", title: "信道利用率", subtitle: "有数据通过时间占比", keywords: ["信道利用率"]),
+                    KnowledgeNode(id: "CN.01.14", title: "分层结构", subtitle: "PDU、SDU、PCI", keywords: ["分层结构", "pdu", "sdu", "pci"]),
+                    KnowledgeNode(id: "CN.01.15", title: "协议、接口、服务的概念与关系", keywords: ["协议、接口、服务", "协议三要素"]),
+                    KnowledgeNode(id: "CN.01.16", title: "ISO/OSI 参考模型与 TCP/IP 模型", keywords: ["osi", "tcp/ip", "参考模型"])
                 ]),
                 KnowledgeChapter(id: "CN.02", indexLabel: "02", title: "物理层", nodes: [
-                    KnowledgeNode(id: "CN.02.01", title: "信道、码元与速率", keywords: ["信道、码元与速率"]),
-                    KnowledgeNode(id: "CN.02.02", title: "奈奎斯特定理与香农定理", keywords: ["奈奎斯特定理与香农定理"]),
-                    KnowledgeNode(id: "CN.02.03", title: "编码与调制", keywords: ["编码与调制"]),
-                    KnowledgeNode(id: "CN.02.04", title: "双绞线与同轴电缆", keywords: ["双绞线与同轴电缆"]),
-                    KnowledgeNode(id: "CN.02.05", title: "光纤与无线介质", keywords: ["光纤与无线介质"]),
-                    KnowledgeNode(id: "CN.02.06", title: "中继器", keywords: ["中继器"]),
-                    KnowledgeNode(id: "CN.02.07", title: "集线器", keywords: ["集线器"])
+                    KnowledgeNode(id: "CN.02.01", title: "基本概念", subtitle: "码元、信道、速率", keywords: ["码元", "波特率", "物理层基本概念"]),
+                    KnowledgeNode(id: "CN.02.02", title: "信道极限容量", subtitle: "奈奎斯特定理与香农定理", keywords: ["信道极限容量", "奈奎斯特", "香农", "极限容量"]),
+                    KnowledgeNode(id: "CN.02.03", title: "编码与调制", subtitle: "数字信号与模拟信号转换", keywords: ["编码与调制", "曼彻斯特", "nrzi", "基带编码", "物理层编码", "不归零", "归零"]),
+                    KnowledgeNode(id: "CN.02.04", title: "双绞线、同轴电缆、光纤与无线传输介质", keywords: ["双绞线", "同轴电缆", "光纤", "无线传输介质"]),
+                    KnowledgeNode(id: "CN.02.05", title: "物理层接口的特性", subtitle: "机械、电气、功能、过程", keywords: ["物理层接口", "机械特性", "电气特性"]),
+                    KnowledgeNode(id: "CN.02.06", title: "中继器", subtitle: "信号再生与放大", keywords: ["中继器"]),
+                    KnowledgeNode(id: "CN.02.07", title: "集线器 (Hub)", subtitle: "多端口中继器", keywords: ["集线器", "hub"])
                 ]),
                 KnowledgeChapter(id: "CN.03", indexLabel: "03", title: "数据链路层", nodes: [
                     KnowledgeNode(id: "CN.03.01", title: "链路管理", keywords: ["链路管理"]),
-                    KnowledgeNode(id: "CN.03.02", title: "帧定界", keywords: ["帧定界"]),
-                    KnowledgeNode(id: "CN.03.03", title: "透明传输", keywords: ["透明传输"]),
-                    KnowledgeNode(id: "CN.03.04", title: "字符计数法", keywords: ["字符计数法"]),
-                    KnowledgeNode(id: "CN.03.05", title: "字符填充法", keywords: ["字符填充法"]),
-                    KnowledgeNode(id: "CN.03.06", title: "零比特填充法", keywords: ["零比特填充法"]),
-                    KnowledgeNode(id: "CN.03.07", title: "违规编码法", keywords: ["违规编码法"]),
-                    KnowledgeNode(id: "CN.03.08", title: "检错编码", keywords: ["检错编码"]),
-                    KnowledgeNode(id: "CN.03.09", title: "纠错编码", keywords: ["纠错编码"]),
-                    KnowledgeNode(id: "CN.03.10", title: "停止等待协议", keywords: ["停止等待协议"]),
-                    KnowledgeNode(id: "CN.03.11", title: "后退 N 帧协议", keywords: ["后退 N 帧协议"]),
-                    KnowledgeNode(id: "CN.03.12", title: "选择重传协议", keywords: ["选择重传协议"]),
-                    KnowledgeNode(id: "CN.03.13", title: "信道划分", keywords: ["信道划分"]),
-                    KnowledgeNode(id: "CN.03.14", title: "随机访问", keywords: ["随机访问"]),
-                    KnowledgeNode(id: "CN.03.15", title: "轮询访问", keywords: ["轮询访问"]),
-                    KnowledgeNode(id: "CN.03.16", title: "以太网", keywords: ["以太网"]),
-                    KnowledgeNode(id: "CN.03.17", title: "无线局域网", keywords: ["无线局域网"]),
-                    KnowledgeNode(id: "CN.03.18", title: "虚拟局域网", keywords: ["虚拟局域网"]),
-                    KnowledgeNode(id: "CN.03.19", title: "广域网的基本概念", keywords: ["广域网的基本概念"]),
-                    KnowledgeNode(id: "CN.03.20", title: "PPP 协议", keywords: ["PPP 协议"]),
-                    KnowledgeNode(id: "CN.03.21", title: "网桥", keywords: ["网桥"]),
-                    KnowledgeNode(id: "CN.03.22", title: "以太网交换机", keywords: ["以太网交换机"])
+                    KnowledgeNode(id: "CN.03.02", title: "封装成帧与透明传输", keywords: ["封装成帧", "透明传输", "帧定界"]),
+                    KnowledgeNode(id: "CN.03.03", title: "流量控制", subtitle: "链路层流量控制", keywords: ["链路层流量控制"]),
+                    KnowledgeNode(id: "CN.03.04", title: "差错检测", keywords: ["差错检测"]),
+                    KnowledgeNode(id: "CN.03.05", title: "字符计数法", keywords: ["字符计数法"]),
+                    KnowledgeNode(id: "CN.03.06", title: "字节填充法", keywords: ["字节填充法", "字符填充法"]),
+                    KnowledgeNode(id: "CN.03.07", title: "零比特填充法", keywords: ["零比特填充法", "比特填充"]),
+                    KnowledgeNode(id: "CN.03.08", title: "违规编码法", keywords: ["违规编码法"]),
+                    KnowledgeNode(id: "CN.03.09", title: "检错编码", subtitle: "奇偶校验码、循环冗余校验 (CRC)", keywords: ["检错编码", "奇偶校验", "crc"]),
+                    KnowledgeNode(id: "CN.03.10", title: "纠错编码", subtitle: "海明码", keywords: ["纠错编码", "海明码"]),
+                    KnowledgeNode(id: "CN.03.11", title: "停止-等待协议", keywords: ["停止-等待协议", "停止等待"]),
+                    KnowledgeNode(id: "CN.03.12", title: "后退 N 帧协议 (GBN)", keywords: ["后退 n 帧", "后退n帧", "gbn"]),
+                    KnowledgeNode(id: "CN.03.13", title: "选择重传协议 (SR)", keywords: ["选择重传"]),
+                    KnowledgeNode(id: "CN.03.14", title: "信道划分介质访问控制", subtitle: "FDM、TDM、WDM、CDM", keywords: ["信道划分", "fdm", "tdm", "wdm", "cdm"]),
+                    KnowledgeNode(id: "CN.03.15", title: "随机访问介质访问控制", subtitle: "ALOHA、CSMA、CSMA/CD、CSMA/CA", keywords: ["随机访问", "aloha", "csma/cd", "csma/ca"]),
+                    KnowledgeNode(id: "CN.03.16", title: "轮询访问", subtitle: "令牌传递协议", keywords: ["轮询访问", "令牌传递"]),
+                    KnowledgeNode(id: "CN.03.17", title: "局域网基本概念与体系结构", keywords: ["局域网基本概念"]),
+                    KnowledgeNode(id: "CN.03.18", title: "以太网与 IEEE 802.3", keywords: ["以太网", "802.3", "mac帧", "最小帧长"]),
+                    KnowledgeNode(id: "CN.03.19", title: "IEEE 802.11 无线局域网", keywords: ["无线局域网", "802.11"]),
+                    KnowledgeNode(id: "CN.03.20", title: "虚拟局域网 (VLAN) 基本概念与基本原理", keywords: ["虚拟局域网", "vlan"]),
+                    KnowledgeNode(id: "CN.03.21", title: "广域网基本概念", keywords: ["广域网基本概念", "广域网的基本概念"]),
+                    KnowledgeNode(id: "CN.03.22", title: "点对点协议 (PPP)", keywords: ["点对点协议", "ppp"]),
+                    KnowledgeNode(id: "CN.03.23", title: "网桥基本概念", keywords: ["网桥"]),
+                    KnowledgeNode(id: "CN.03.24", title: "以太网交换机", subtitle: "自学习与直通转发", keywords: ["以太网交换机", "交换机", "自学习"])
                 ]),
                 KnowledgeChapter(id: "CN.04", indexLabel: "04", title: "网络层", nodes: [
                     KnowledgeNode(id: "CN.04.01", title: "异构网络互联", keywords: ["异构网络互联"]),
                     KnowledgeNode(id: "CN.04.02", title: "路由与转发", keywords: ["路由与转发"]),
-                    KnowledgeNode(id: "CN.04.03", title: "拥塞控制", keywords: ["拥塞控制"]),
-                    KnowledgeNode(id: "CN.04.04", title: "电路交换与分组交换", keywords: ["电路交换与分组交换"]),
-                    KnowledgeNode(id: "CN.04.05", title: "IPv4 分组格式", keywords: ["IPv4 分组格式"]),
-                    KnowledgeNode(id: "CN.04.06", title: "网络地址转换（NAT）", keywords: ["网络地址转换（NAT）"]),
-                    KnowledgeNode(id: "CN.04.07", title: "子网划分与 CIDR", keywords: ["子网划分与 CIDR"]),
-                    KnowledgeNode(id: "CN.04.08", title: "地址解析协议（ARP）", keywords: ["地址解析协议（ARP）"]),
-                    KnowledgeNode(id: "CN.04.09", title: "动态主机配置协议（DHCP）", keywords: ["动态主机配置协议（DHCP）"]),
-                    KnowledgeNode(id: "CN.04.10", title: "网际控制报文协议（ICMP）", keywords: ["网际控制报文协议（ICMP）"]),
-                    KnowledgeNode(id: "CN.04.11", title: "IPv6 的主要特点", keywords: ["IPv6 的主要特点"]),
-                    KnowledgeNode(id: "CN.04.12", title: "IPv6 地址", keywords: ["IPv6 地址"]),
-                    KnowledgeNode(id: "CN.04.13", title: "IPv6 过渡", keywords: ["IPv6 过渡"]),
-                    KnowledgeNode(id: "CN.04.14", title: "静态与动态路由", keywords: ["静态与动态路由"]),
-                    KnowledgeNode(id: "CN.04.15", title: "自治系统", keywords: ["自治系统"]),
-                    KnowledgeNode(id: "CN.04.16", title: "RIP 与 OSPF", keywords: ["RIP 与 OSPF"]),
-                    KnowledgeNode(id: "CN.04.17", title: "BGP", keywords: ["BGP"]),
-                    KnowledgeNode(id: "CN.04.18", title: "多播地址", keywords: ["多播地址"]),
-                    KnowledgeNode(id: "CN.04.19", title: "IGMP 与多播路由", keywords: ["IGMP 与多播路由"]),
-                    KnowledgeNode(id: "CN.04.20", title: "移动 IP 的基本原理", keywords: ["移动 IP 的基本原理"]),
-                    KnowledgeNode(id: "CN.04.21", title: "路由器的组成", keywords: ["路由器的组成"]),
-                    KnowledgeNode(id: "CN.04.22", title: "路由表与转发表", keywords: ["路由表与转发表"])
+                    KnowledgeNode(id: "CN.04.03", title: "拥塞控制", subtitle: "网络层拥塞控制", keywords: ["拥塞控制"]),
+                    KnowledgeNode(id: "CN.04.04", title: "软件定义网络 (SDN) 的基本概念", keywords: ["软件定义网络", "sdn"]),
+                    KnowledgeNode(id: "CN.04.05", title: "IPv4 分组首部格式", keywords: ["ipv4", "分片"]),
+                    KnowledgeNode(id: "CN.04.06", title: "IPv4 地址与网络地址转换 (NAT)", keywords: ["网络地址转换", "nat"]),
+                    KnowledgeNode(id: "CN.04.07", title: "划分子网与路由聚合、无分类编址 (CIDR)", keywords: ["子网划分", "划分子网", "路由聚合", "子网掩码", "cidr"]),
+                    KnowledgeNode(id: "CN.04.08", title: "地址解析协议 (ARP)", keywords: ["地址解析协议", "arp"]),
+                    KnowledgeNode(id: "CN.04.09", title: "动态主机配置协议 (DHCP)", keywords: ["动态主机配置协议", "dhcp"]),
+                    KnowledgeNode(id: "CN.04.10", title: "网际控制报文协议 (ICMP)", keywords: ["网际控制报文协议", "icmp", "traceroute"]),
+                    KnowledgeNode(id: "CN.04.11", title: "IPv6 的特点", keywords: ["ipv6 的特点", "ipv6 的主要特点"]),
+                    KnowledgeNode(id: "CN.04.12", title: "IPv6 数据报基本首部", keywords: ["ipv6 数据报", "ipv6 基本首部"]),
+                    KnowledgeNode(id: "CN.04.13", title: "IPv6 地址", keywords: ["ipv6 地址"]),
+                    KnowledgeNode(id: "CN.04.14", title: "路由算法", subtitle: "距离-向量算法、链路状态算法", keywords: ["路由算法", "距离向量", "链路状态"]),
+                    KnowledgeNode(id: "CN.04.15", title: "自治系统 (AS)", keywords: ["自治系统"]),
+                    KnowledgeNode(id: "CN.04.16", title: "内部网关协议", subtitle: "RIP、OSPF", keywords: ["内部网关协议", "rip", "ospf"]),
+                    KnowledgeNode(id: "CN.04.17", title: "外部网关协议", subtitle: "边界网关协议 (BGP)", keywords: ["外部网关协议", "边界网关协议", "bgp"]),
+                    KnowledgeNode(id: "CN.04.18", title: "多播的概念", keywords: ["多播的概念", "多播地址"]),
+                    KnowledgeNode(id: "CN.04.19", title: "网际组管理协议 (IGMP) 与多播路由协议", keywords: ["igmp", "多播路由"]),
+                    KnowledgeNode(id: "CN.04.20", title: "移动 IP 的概念与通信过程", keywords: ["移动 ip"]),
+                    KnowledgeNode(id: "CN.04.21", title: "路由器的组成与功能", keywords: ["路由器的组成"]),
+                    KnowledgeNode(id: "CN.04.22", title: "路由表与转发表", keywords: ["路由表", "转发表"])
                 ]),
                 KnowledgeChapter(id: "CN.05", indexLabel: "05", title: "传输层", nodes: [
-                    KnowledgeNode(id: "CN.05.01", title: "进程间通信", keywords: ["进程间通信"]),
-                    KnowledgeNode(id: "CN.05.02", title: "端口与寻址", keywords: ["端口与寻址"]),
-                    KnowledgeNode(id: "CN.05.03", title: "无连接与面向连接", keywords: ["无连接与面向连接"]),
-                    KnowledgeNode(id: "CN.05.04", title: "UDP 数据报", keywords: ["UDP 数据报"]),
-                    KnowledgeNode(id: "CN.05.05", title: "UDP 校验", keywords: ["UDP 校验"]),
-                    KnowledgeNode(id: "CN.05.06", title: "TCP 报文段", keywords: ["TCP 报文段"]),
-                    KnowledgeNode(id: "CN.05.07", title: "连接管理", keywords: ["连接管理"]),
-                    KnowledgeNode(id: "CN.05.08", title: "可靠传输", keywords: ["可靠传输"]),
-                    KnowledgeNode(id: "CN.05.09", title: "流量控制", keywords: ["流量控制"]),
-                    KnowledgeNode(id: "CN.05.10", title: "拥塞控制", keywords: ["拥塞控制"])
+                    KnowledgeNode(id: "CN.05.01", title: "传输层的功能", subtitle: "进程间逻辑通信", keywords: ["传输层的功能", "进程间通信", "进程间逻辑通信"]),
+                    KnowledgeNode(id: "CN.05.02", title: "传输层的寻址与端口", keywords: ["寻址与端口", "端口与寻址"]),
+                    KnowledgeNode(id: "CN.05.03", title: "无连接服务与面向连接服务", keywords: ["无连接服务", "面向连接服务", "无连接与面向连接"]),
+                    KnowledgeNode(id: "CN.05.04", title: "UDP 数据报结构", keywords: ["udp 数据报"]),
+                    KnowledgeNode(id: "CN.05.05", title: "UDP 校验", keywords: ["udp 校验"]),
+                    KnowledgeNode(id: "CN.05.06", title: "TCP 的特点", keywords: ["tcp 的特点"]),
+                    KnowledgeNode(id: "CN.05.07", title: "TCP 报文段首部格式", keywords: ["tcp 报文段"]),
+                    KnowledgeNode(id: "CN.05.08", title: "TCP 连接管理", subtitle: "三次握手与四次挥手", keywords: ["tcp 连接管理", "连接管理", "三次握手", "四次挥手", "tcp连接", "syn", "time_wait"]),
+                    KnowledgeNode(id: "CN.05.09", title: "TCP 可靠传输", subtitle: "序号、确认与重传", keywords: ["tcp 可靠传输"]),
+                    KnowledgeNode(id: "CN.05.10", title: "TCP 流量控制", subtitle: "滑动窗口", keywords: ["tcp 流量控制", "滑动窗口", "rwnd"]),
+                    KnowledgeNode(id: "CN.05.11", title: "TCP 拥塞控制", subtitle: "慢开始、拥塞避免、快重传、快恢复", keywords: ["拥塞控制", "tcp 拥塞控制", "cwnd", "ssthresh", "慢开始", "拥塞避免", "快重传", "快恢复"])
                 ]),
                 KnowledgeChapter(id: "CN.06", indexLabel: "06", title: "应用层", nodes: [
-                    KnowledgeNode(id: "CN.06.01", title: "客户/服务器模型", keywords: ["客户/服务器模型"]),
-                    KnowledgeNode(id: "CN.06.02", title: "P2P 模型", keywords: ["P2P 模型"]),
+                    KnowledgeNode(id: "CN.06.01", title: "客户/服务器模型 (C/S)", keywords: ["客户/服务器模型"]),
+                    KnowledgeNode(id: "CN.06.02", title: "P2P 模型", keywords: ["p2p 模型"]),
                     KnowledgeNode(id: "CN.06.03", title: "层次域名空间", keywords: ["层次域名空间"]),
                     KnowledgeNode(id: "CN.06.04", title: "域名服务器", keywords: ["域名服务器"]),
-                    KnowledgeNode(id: "CN.06.05", title: "域名解析", keywords: ["域名解析"]),
-                    KnowledgeNode(id: "CN.06.06", title: "控制连接与数据连接", keywords: ["控制连接与数据连接"]),
-                    KnowledgeNode(id: "CN.06.07", title: "邮件系统组成", keywords: ["邮件系统组成"]),
-                    KnowledgeNode(id: "CN.06.08", title: "SMTP、POP3 与 IMAP", keywords: ["SMTP、POP3 与 IMAP"]),
-                    KnowledgeNode(id: "CN.06.09", title: "WWW 的组成", keywords: ["WWW 的组成"]),
-                    KnowledgeNode(id: "CN.06.10", title: "HTTP 协议", keywords: ["HTTP 协议"])
+                    KnowledgeNode(id: "CN.06.05", title: "域名解析过程", subtitle: "递归查询与迭代查询", keywords: ["域名解析", "dns", "递归查询", "迭代查询"]),
+                    KnowledgeNode(id: "CN.06.06", title: "FTP 工作原理", subtitle: "控制连接与数据连接", keywords: ["控制连接与数据连接", "ftp"]),
+                    KnowledgeNode(id: "CN.06.07", title: "电子邮件系统组成结构", keywords: ["电子邮件系统", "邮件系统组成"]),
+                    KnowledgeNode(id: "CN.06.08", title: "邮件协议", subtitle: "SMTP、POP3、IMAP", keywords: ["邮件协议", "smtp", "pop3", "imap"]),
+                    KnowledgeNode(id: "CN.06.09", title: "WWW 的概念与组成结构", keywords: ["www 的概念", "www 的组成"]),
+                    KnowledgeNode(id: "CN.06.10", title: "超文本传输协议 (HTTP)", keywords: ["超文本传输协议", "http", "持久连接"])
                 ])
             ]
         ),
@@ -303,29 +317,7 @@ public enum KnowledgeMap408 {
             .replacingOccurrences(of: "&amp;", with: "&")
     }
 
-    private static let aliases: [String: [String]] = [
-            "CN.01.03": ["电路交换", "报文交换", "分组交换", "arpanet", "阿帕网"],
-            "CN.01.05": ["pdu", "协议三要素"],
-            "CN.01.06": ["osi"], "CN.01.07": ["tcp/ip"],
-            "CN.02.04": ["双绞线", "同轴电缆"], "CN.02.05": ["光纤"],
-            "CN.01.04": ["时延", "带宽"], "CN.02.01": ["波特率", "码元"],
-            "CN.03.06": ["比特填充"],
-            "CN.02.02": ["奈奎斯特", "香农", "极限容量"], "CN.02.03": ["曼彻斯特", "nrzi", "基带编码", "物理层编码", "不归零", "归零"],
-            "CN.03.08": ["crc"], "CN.03.09": ["海明码"], "CN.03.10": ["停止等待"],
-            "CN.03.11": ["gbn", "后退n帧"], "CN.03.12": ["选择重传"],
-            "CN.03.14": ["csma/cd", "csma/ca"], "CN.03.16": ["mac帧", "最小帧长"],
-            "CN.03.18": ["vlan"], "CN.03.20": ["ppp"],
-            "CN.03.22": ["交换机", "自学习"],
-            "CN.04.05": ["ipv4", "分片"], "CN.04.06": ["nat"],
-            "CN.04.07": ["cidr", "子网划分", "子网掩码", "路由聚合"],
-            "CN.04.08": ["arp"], "CN.04.09": ["dhcp"], "CN.04.10": ["icmp", "traceroute"],
-            "CN.04.16": ["rip", "ospf", "距离向量", "链路状态"],
-            "CN.05.07": ["三次握手", "四次挥手", "tcp连接", "syn", "time_wait"],
-            "CN.05.10": ["cwnd", "ssthresh", "慢开始", "快重传", "快恢复"],
-            "CN.06.05": ["dns", "递归查询", "迭代查询"],
-            "CN.06.06": ["ftp"], "CN.06.08": ["smtp", "pop3", "imap"],
-            "CN.06.10": ["http", "持久连接"]
-        ]
+    private static let aliases: [String: [String]] = [:]
 
     private static func matchedNodeIds(metadata: [String], body: [String], catalog: KnowledgeSubjectCatalog) -> Set<String> {
         let nodes = catalog.allNodes
@@ -334,7 +326,7 @@ public enum KnowledgeMap408 {
         if explicitCongestion.isEmpty {
             if !matchRanges("网络层", in: metadataText).isEmpty { explicitCongestion.insert("CN.04.03") }
             if !matchRanges("传输层", in: metadataText).isEmpty || !matchRanges("tcp", in: metadataText).isEmpty {
-                explicitCongestion.insert("CN.05.10")
+                explicitCongestion.insert("CN.05.11")
             }
         }
         var result: Set<String> = []
@@ -363,9 +355,8 @@ public enum KnowledgeMap408 {
                 return true
             }
             for match in specific {
-                if catalog.subject == .CN && (match.id == "CN.04.03" || match.id == "CN.05.10") {
-                    if nodes.first(where: { $0.id == match.id })?.title == "拥塞控制",
-                       (text as NSString).substring(with: match.range) == "拥塞控制" {
+                if catalog.subject == .CN && (match.id == "CN.04.03" || match.id == "CN.05.11") {
+                    if (text as NSString).substring(with: match.range) == "拥塞控制" {
                         if let chapter = localCongestion[match.range] {
                             result.insert(chapter)
                         } else if explicitCongestion.count == 1 {
@@ -404,7 +395,7 @@ public enum KnowledgeMap408 {
     private static func congestionChapters(in text: String) -> [NSRange: String] {
         let text = text.lowercased() as NSString
         let mentions = matchRanges("拥塞控制", in: text as String)
-        let qualifiers = [("tcp", "CN.05.10"), ("传输层", "CN.05.10"), ("网络层", "CN.04.03")]
+        let qualifiers = [("tcp", "CN.05.11"), ("传输层", "CN.05.11"), ("网络层", "CN.04.03")]
             .flatMap { term, id in matchRanges(term, in: text as String).map { (range: $0, id: id) } }
             .sorted { $0.range.location < $1.range.location }
         var result: [NSRange: String] = [:]

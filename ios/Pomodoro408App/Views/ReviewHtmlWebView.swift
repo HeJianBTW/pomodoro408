@@ -362,6 +362,103 @@ private final class TabBarAwareWKWebView: WKWebView {
     }
 }
 
+struct ReviewTabBarPlacement: Equatable {
+    let bottomInset: CGFloat
+    let isInline: Bool
+}
+
+/// The outer tab bar and its safe area can keep the expanded size after the
+/// system replaces the pill with a circle. Read its visible layout in the same
+/// coordinate space as the button, independently of the WebView's scroll offset.
+@available(iOS 26.0, *)
+struct ReviewTabBarGeometry: UIViewRepresentable {
+    let buttonDiameter: CGFloat
+    let trailingInset: CGFloat
+    let onPlacementChanged: (ReviewTabBarPlacement?) -> Void
+
+    func makeUIView(context: Context) -> Probe {
+        let view = Probe()
+        view.isUserInteractionEnabled = false
+        return view
+    }
+
+    func updateUIView(_ view: Probe, context: Context) {
+        view.buttonDiameter = buttonDiameter
+        view.trailingInset = trailingInset
+        view.onPlacementChanged = onPlacementChanged
+    }
+
+    static func dismantleUIView(_ view: Probe, coordinator: ()) {
+        view.stopObserving()
+    }
+
+    final class Probe: UIView {
+        var buttonDiameter: CGFloat = 0
+        var trailingInset: CGFloat = 0
+        var onPlacementChanged: ((ReviewTabBarPlacement?) -> Void)?
+        private weak var controller: UITabBarController?
+        private var displayLink: CADisplayLink?
+        private var lastPlacement: ReviewTabBarPlacement?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            stopObserving()
+            controller = nil
+            guard window != nil else { return }
+            let link = CADisplayLink(target: self, selector: #selector(updatePlacement))
+            link.add(to: .main, forMode: .common)
+            displayLink = link
+        }
+
+        func stopObserving() {
+            displayLink?.invalidate()
+            displayLink = nil
+        }
+
+        @objc private func updatePlacement() {
+            if controller == nil {
+                var responder = next
+                while let current = responder {
+                    if let viewController = current as? UIViewController,
+                       let tabController = viewController.tabBarController {
+                        controller = tabController
+                        break
+                    }
+                    responder = current.next
+                }
+            }
+            let placement = measurePlacement()
+            guard lastPlacement != placement else { return }
+            lastPlacement = placement
+            onPlacementChanged?(placement)
+        }
+
+        private func measurePlacement() -> ReviewTabBarPlacement? {
+            guard let window, let controller,
+                  !controller.isTabBarHidden, !bounds.isEmpty else { return nil }
+            let tabBar = controller.tabBar
+            guard tabBar.window === window, !tabBar.isHidden else { return nil }
+            let barFrame = tabBar.convert(tabBar.bounds, to: window)
+            guard barFrame.maxY >= window.bounds.maxY - window.safeAreaInsets.bottom else { return nil }
+
+            // The pill and circle are both in the bar's view hierarchy. UIKit hides
+            // the inactive one. Ignore temporary views outside its layout bounds.
+            let visibleControl = tabBar.subviews.lazy
+                .filter { view in
+                    !view.isHidden && view.alpha > 0.01 && !view.frame.isEmpty
+                        && tabBar.bounds.insetBy(dx: -0.5, dy: -0.5).contains(view.frame)
+                }
+                .max { $0.frame.width < $1.frame.width }
+            guard let visibleControl else { return nil }
+            let frame = visibleControl.convert(visibleControl.bounds, to: self)
+            let buttonLeft = bounds.maxX - trailingInset - buttonDiameter
+            let isInline = frame.width <= frame.height * 1.4 && frame.maxX <= buttonLeft - 12
+            let bottom = isInline ? frame.midY + buttonDiameter / 2 : frame.minY - 12
+            return ReviewTabBarPlacement(bottomInset: max(0, (bounds.maxY - bottom).rounded()), isInline: isInline)
+        }
+    }
+}
+
 /// Unified full-screen review card sheet shared by ReviewTabView and KnowledgeMapView.
 struct ReviewReaderSheet: View {
     let id: String

@@ -389,8 +389,8 @@ struct SyncEngineTests {
 
     @Test("Independent review cards light matching 408 nodes and link the card")
     func independentReviewCardProgress() throws {
-        #expect(KnowledgeMap408.catalog(for: .CN).allNodes.count == 78)
-        let node = try #require(KnowledgeMap408.catalog(for: .CN).allNodes.first { $0.title == "连接管理" })
+        #expect(KnowledgeMap408.catalog(for: .CN).allNodes.count == 90)
+        let node = try #require(KnowledgeMap408.catalog(for: .CN).allNodes.first { $0.title == "TCP 连接管理" })
         let card = ReviewCardDTO(
             id: "card-1",
             subject: .CN,

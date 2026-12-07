@@ -1,6 +1,7 @@
 package com.pomodoro408.api;
 
 import com.pomodoro408.domain.*;
+import com.pomodoro408.service.CardQaService;
 import com.pomodoro408.service.ReviewCardService;
 import com.pomodoro408.service.ReviewCardService.*;
 import java.util.List;
@@ -11,9 +12,11 @@ import org.springframework.web.bind.annotation.*;
 @RequestMapping("/api/v1/review-cards")
 public class ReviewCardController {
     private final ReviewCardService cards;
+    private final CardQaService cardQa;
 
-    public ReviewCardController(ReviewCardService cards) {
+    public ReviewCardController(ReviewCardService cards, CardQaService cardQa) {
         this.cards = cards;
+        this.cardQa = cardQa;
     }
 
     @GetMapping
@@ -44,6 +47,13 @@ public class ReviewCardController {
     @PostMapping("/{id}/review")
     public ReviewCardDto mark(@PathVariable String id, @RequestBody MarkRequest request) {
         return cards.mark(id, request.reviewStatus());
+    }
+
+    @PostMapping("/{id}/ask")
+    public CardQaService.AskResponse ask(
+            @PathVariable String id,
+            @RequestBody CardQaService.AskRequest request) {
+        return cardQa.ask(id, request);
     }
 
     @DeleteMapping("/{id}")

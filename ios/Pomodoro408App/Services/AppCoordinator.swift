@@ -681,4 +681,114 @@ final class AppCoordinator {
             lastStatusMessage = "恢复待复习状态失败：\(error.localizedDescription)"
         }
     }
+
+    // MARK: - Review Card AI Q&A (DeepSeek via Backend)
+
+    struct CardQaMessage: Identifiable, Equatable, Sendable {
+        let id: UUID
+        let role: String // "user" | "assistant"
+        let content: String
+
+        init(id: UUID = UUID(), role: String, content: String) {
+            self.id = id
+            self.role = role
+            self.content = content
+        }
+    }
+
+    enum CardQaError: LocalizedError {
+        case notConfigured
+        case invalidServerURL
+        case serverMessage(String)
+        case network(String)
+
+        var errorDescription: String? {
+            switch self {
+            case .notConfigured:
+                return "请先在「设置」中配置服务器地址和访问令牌"
+            case .invalidServerURL:
+                return "服务器地址格式无效"
+            case .serverMessage(let msg):
+                return msg
+            case .network(let msg):
+                return msg
+            }
+        }
+    }
+
+    private struct CardQaAskPayload: Encodable {
+        struct HistoryEntry: Encodable {
+            let role: String
+            let content: String
+        }
+        let question: String
+        let history: [HistoryEntry]
+        let fallbackTitle: String
+        let fallbackSubject: String
+        let fallbackContent: String
+    }
+
+    private struct CardQaAskReply: Decodable {
+        let answer: String
+        let model: String?
+    }
+
+    private struct CardQaErrorReply: Decodable {
+        let message: String?
+    }
+
+    func askReviewCard(
+        cardId: String,
+        title: String,
+        subjectRaw: String,
+        content: String,
+        question: String,
+        history: [CardQaMessage]
+    ) async throws -> String {
+        let normalizedBase = Self.normalizeServerURL(serverBaseURLString)
+        let token = KeychainTokenStore.loadToken().trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalizedBase.isEmpty, !token.isEmpty else {
+            throw CardQaError.notConfigured
+        }
+        guard let encodedId = cardId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
+              let url = URL(string: "\(normalizedBase)/api/v1/review-cards/\(encodedId)/ask") else {
+            throw CardQaError.invalidServerURL
+        }
+
+        let payload = CardQaAskPayload(
+            question: question,
+            history: history.suffix(10).map { .init(role: $0.role, content: $0.content) },
+            fallbackTitle: title,
+            fallbackSubject: subjectRaw,
+            fallbackContent: content
+        )
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 50
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(payload)
+
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await URLSession.shared.data(for: request)
+        } catch {
+            throw CardQaError.network("网络请求失败：\(error.localizedDescription)")
+        }
+
+        guard let http = response as? HTTPURLResponse else {
+            throw CardQaError.network("服务端响应异常")
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            if let err = try? JSONDecoder().decode(CardQaErrorReply.self, from: data),
+               let msg = err.message, !msg.isEmpty {
+                throw CardQaError.serverMessage(msg)
+            }
+            throw CardQaError.serverMessage("服务端返回错误（HTTP \(http.statusCode)）")
+        }
+        let reply = try JSONDecoder().decode(CardQaAskReply.self, from: data)
+        return reply.answer
+    }
 }

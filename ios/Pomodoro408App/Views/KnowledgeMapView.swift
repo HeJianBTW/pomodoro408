@@ -2,9 +2,9 @@ import Pomodoro408Core
 import SwiftData
 import SwiftUI
 
-enum KnowledgeMapDisplayMode: String, CaseIterable {
-    case tree
-    case starMap
+private enum KnowledgeMapLayoutMode: String {
+    case outline
+    case mindMap
 }
 
 struct KnowledgeMapView: View {
@@ -26,18 +26,35 @@ struct KnowledgeMapView: View {
     )
     private var allReviewCards: [LocalReviewCard]
 
-    @State private var selectedSubject: Subject408 = .CN
-    @State private var displayMode: KnowledgeMapDisplayMode = .tree
-    @State private var expandedChapters: Set<String> = ["CN.01", "CN.02", "OS.01", "DS.01", "CO.01"]
-    @State private var selectedNode: KnowledgeNode?
+    @SceneStorage("knowledgeMap.selectedSubject") private var selectedSubjectRaw: String = Subject408.CN.rawValue
+    @SceneStorage("knowledgeMap.layoutMode") private var layoutModeRaw: String = KnowledgeMapLayoutMode.outline.rawValue
+    @State private var expandedChapters: Set<String> = ["CN.01", "OS.01", "DS.01", "CO.01"]
+    @State private var showLitOnly = false
     @State private var inspectingCard: LocalReviewCard?
+    @State private var pendingFocusNode: KnowledgeNode?
+
+    private var selectedSubject: Subject408 {
+        Subject408(rawValue: selectedSubjectRaw) ?? .CN
+    }
+
+    private var layoutMode: KnowledgeMapLayoutMode {
+        KnowledgeMapLayoutMode(rawValue: layoutModeRaw) ?? .outline
+    }
+
+    // Mind-map accordion & camera state
+    @State private var mindExpandedChapterId: String? = "CN.01"
+    @State private var mindExpandedTopicKey: String? = "CN.01::计算机网络概述"
+    @State private var mindExpandedSubGroupKey: String? = "CN.01::计算机网络概述::数据交换技术"
+    @State private var mindPan: CGSize = .zero
+    @State private var mindDragDelta: CGSize = .zero
+    @State private var mindZoom: CGFloat = 0.86
+    @State private var mindPinchDelta: CGFloat = 1.0
+    @State private var mindViewportSize: CGSize = .zero
+    @State private var mindDidInitialFocus = false
+
+    @Namespace private var subjectUnderline
     @Namespace private var cardTransition
 
-    // Tree pan & zoom state
-    @State private var panOffset: CGSize = CGSize(width: 12, height: 12)
-    @State private var dragDelta: CGSize = .zero
-    @State private var zoomScale: CGFloat = 0.88
-    @State private var pinchDelta: CGFloat = 1.0
     @State private var cachedProgressBySubject: [Subject408: [String: KnowledgeNodeProgress]] = [:]
     @State private var cachedCardsById: [String: LocalReviewCard] = [:]
 
@@ -49,7 +66,6 @@ struct KnowledgeMapView: View {
         cachedProgressBySubject[selectedSubject] ?? [:]
     }
 
-    /// Uses persisted revisions without reading card or session bodies.
     private var sessionsFingerprint: Int {
         var hasher = Hasher()
         hasher.combine(allSessions.count)
@@ -93,7 +109,11 @@ struct KnowledgeMapView: View {
             var map: [Subject408: [String: KnowledgeNodeProgress]] = [:]
             for cat in KnowledgeMap408.catalogs {
                 guard !Task.isCancelled else { return map }
-                map[cat.subject] = KnowledgeMap408.resolveProgress(for: cat.subject, sessions: sessionDtos, reviewCards: cardDtos)
+                map[cat.subject] = KnowledgeMap408.resolveProgress(
+                    for: cat.subject,
+                    sessions: sessionDtos,
+                    reviewCards: cardDtos
+                )
             }
             return map
         }
@@ -103,11 +123,12 @@ struct KnowledgeMapView: View {
             computation.cancel()
         }
         guard !Task.isCancelled else { return }
-        cachedCardsById = Dictionary(uniqueKeysWithValues: allReviewCards.filter { $0.deletedAt == nil }.map { ($0.id, $0) })
+        cachedCardsById = Dictionary(
+            uniqueKeysWithValues: allReviewCards.filter { $0.deletedAt == nil }.map { ($0.id, $0) }
+        )
         cachedProgressBySubject = map
     }
 
-    /// Unified O(1)-lookup review card resolver shared by both Tree and Star-Map views.
     private func bestReviewCard(for prog: KnowledgeNodeProgress) -> LocalReviewCard? {
         for cardId in prog.linkedCardIds {
             if let card = cachedCardsById[cardId] {
@@ -122,552 +143,1132 @@ struct KnowledgeMapView: View {
     }
 
     var body: some View {
-        VStack(spacing: 10) {
-            subjectStrip
+        VStack(spacing: 0) {
+            subjectTabBar
 
-            Group {
-            if selectedSubject == .CN {
-                CNKnowledgeMapPreview(progress: currentProgress) { cardId in
-                    inspectingCard = cachedCardsById[cardId]
-                }
-            } else if displayMode == .tree {
-                bezierTreeCanvas
+            if layoutMode == .outline {
+                outlineScrollView
             } else {
-                starMapScrollView
+                notebookMindMapCanvas
             }
-            }
-            .modifier(MapCardTransitionSource(namespace: cardTransition, reduceMotion: reduceMotion))
         }
         .task(id: sessionsFingerprint) { await rebuildProgressCache() }
         .sheet(item: $inspectingCard) { card in
             if #available(iOS 18.0, *), !reduceMotion {
                 ReviewReaderSheet(card: card)
-                    .navigationTransition(.zoom(sourceID: "map-card", in: cardTransition))
+                    .navigationTransition(.zoom(sourceID: card.id, in: cardTransition))
             } else {
                 ReviewReaderSheet(card: card)
             }
         }
+        .confirmationDialog(
+            pendingFocusNode?.title ?? "",
+            isPresented: Binding(
+                get: { pendingFocusNode != nil },
+                set: { if !$0 { pendingFocusNode = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            if let node = pendingFocusNode {
+                Button("开始专注这个考点") {
+                    coordinator.selectTask("\(selectedSubject.shortNameZh) · \(node.title)")
+                    coordinator.selectedTab = .timer
+                    pendingFocusNode = nil
+                }
+            }
+            Button("取消", role: .cancel) {
+                pendingFocusNode = nil
+            }
+        } message: {
+            Text("该考点还没有关联的复习卡，可以直接发起一次专注。")
+        }
     }
 
-    // MARK: - Top Subject Selector + Tree/Star Mode Switcher
+    // MARK: - Borderless Native Subject Tab Bar + Minimal Mode Switch
 
-    private var subjectStrip: some View {
-        HStack(spacing: 8) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    ForEach(KnowledgeMap408.catalogs) { cat in
-                        let prog = cachedProgressBySubject[cat.subject] ?? [:]
-                        let done = prog.values.filter { $0.state == .reviewed }.count
-                        let total = cat.allNodes.count
-                        let isSelected = selectedSubject == cat.subject
-                        let accent = MonolithPalette.accent(for: colorScheme)
-
-                        Button {
-                            withAnimation(mapAnimation(.spring(response: 0.28, dampingFraction: 0.85))) {
-                                selectedSubject = cat.subject
-                                selectedNode = nil
-                                resetCamera()
-                            }
-                        } label: {
-                            Text("\(cat.subject.shortNameZh) \(done)/\(total)")
-                                .font(.caption.weight(.semibold).monospacedDigit())
-                                .foregroundStyle(isSelected ? accent : .secondary)
-                                .padding(.horizontal, 11)
-                                .padding(.vertical, 6)
-                                .background(
-                                    Capsule()
-                                        .fill(isSelected ? accent.opacity(colorScheme == .dark ? 0.18 : 0.12) : cardSurface)
-                                )
-                                .overlay(
-                                    Capsule()
-                                        .strokeBorder(isSelected ? accent.opacity(0.45) : Color.primary.opacity(0.08), lineWidth: 1 / displayScale)
-                                )
+    private var subjectTabBar: some View {
+        let accent = MonolithPalette.accent(for: colorScheme)
+        return VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                ForEach(KnowledgeMap408.catalogs) { cat in
+                    let isSelected = selectedSubject == cat.subject
+                    Button {
+                        withAnimation(mapAnimation(.spring(response: 0.28, dampingFraction: 0.86))) {
+                            selectedSubjectRaw = cat.subject.rawValue
+                            resetMindMapForCurrentSubject()
                         }
-                        .buttonStyle(.plain)
+                    } label: {
+                        VStack(spacing: 8) {
+                            Text(cat.subject.shortNameZh)
+                                .font(.subheadline.weight(isSelected ? .semibold : .regular))
+                                .foregroundStyle(isSelected ? .primary : .secondary)
+                                .frame(maxWidth: .infinity)
+                                .padding(.top, 6)
+
+                            ZStack {
+                                Color.clear.frame(height: 2)
+                                if isSelected {
+                                    Capsule()
+                                        .fill(accent)
+                                        .frame(width: 24, height: 2)
+                                        .matchedGeometryEffect(id: "subject-underline", in: subjectUnderline)
+                                }
+                            }
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
+                }
+
+                Button {
+                    withAnimation(mapAnimation(.spring(response: 0.28, dampingFraction: 0.86))) {
+                        let next: KnowledgeMapLayoutMode = (layoutMode == .outline) ? .mindMap : .outline
+                        layoutModeRaw = next.rawValue
+                        if next == .mindMap {
+                            mindDidInitialFocus = false
+                        }
+                    }
+                } label: {
+                    Image(systemName: layoutMode == .outline ? "point.3.connected.trianglepath.dotted" : "list.bullet.indent")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(layoutMode == .mindMap ? accent : .secondary)
+                        .frame(width: 38, height: 34)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(layoutMode == .outline ? "切换到思维导图" : "切换到大纲视图")
+            }
+            hairline
+        }
+    }
+
+    // MARK: - Mode 1: Native Vertical Outline (Default)
+
+    private var outlineScrollView: some View {
+        ScrollView(showsIndicators: false) {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                summaryHeader
+                    .padding(.top, 16)
+                    .padding(.bottom, 12)
+
+                let chapters = visibleChapters
+                if chapters.isEmpty {
+                    emptyLitState
+                        .padding(.top, 56)
+                } else {
+                    ForEach(Array(chapters.enumerated()), id: \.element.id) { index, chapter in
+                        if index > 0 {
+                            hairline
+                        }
+                        chapterSection(chapter)
                     }
                 }
             }
+            .padding(.horizontal, 4)
+            .padding(.bottom, 28)
+        }
+    }
 
-            if selectedSubject != .CN {
-            HStack(spacing: 2) {
-                modeIconButton(.tree, systemImage: "point.3.connected.trianglepath.dotted", label: "树图")
-                modeIconButton(.starMap, systemImage: "square.grid.2x2", label: "星图")
+    private var summaryHeader: some View {
+        let total = currentCatalog.allNodes.count
+        let reviewed = currentProgress.values.filter { $0.state == .reviewed }.count
+        let learned = currentProgress.values.filter { $0.state == .learned }.count
+        let accent = MonolithPalette.accent(for: colorScheme)
+
+        return HStack(alignment: .firstTextBaseline, spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(subjectFullTitle(selectedSubject))
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(.primary)
+
+                HStack(spacing: 8) {
+                    Text("\(currentCatalog.chapters.count) 章")
+                    Text("·")
+                    Text("已复习 \(reviewed)")
+                        .foregroundStyle(reviewed > 0 ? mintGreen : .secondary)
+                    if learned > 0 {
+                        Text("·")
+                        Text("待复习 \(learned)")
+                            .foregroundStyle(accent)
+                    }
+                }
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
             }
-            .padding(3)
-            .background(Capsule().fill(cardSurface))
-            .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 1 / displayScale))
+
+            Spacer(minLength: 8)
+
+            VStack(alignment: .trailing, spacing: 4) {
+                HStack(alignment: .firstTextBaseline, spacing: 2) {
+                    Text("\(reviewed)")
+                        .font(.title3.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(.primary)
+                    Text("/\(total)")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.tertiary)
+                }
+
+                Button {
+                    withAnimation(mapAnimation(.spring(response: 0.28, dampingFraction: 0.86))) {
+                        showLitOnly.toggle()
+                        if showLitOnly {
+                            for ch in currentCatalog.chapters {
+                                expandedChapters.insert(ch.id)
+                            }
+                        }
+                    }
+                } label: {
+                    Text(showLitOnly ? "显示全部" : "仅看已点亮")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(showLitOnly ? accent : .secondary)
+                }
+                .buttonStyle(.plain)
             }
         }
     }
 
-    private func modeIconButton(_ mode: KnowledgeMapDisplayMode, systemImage: String, label: String) -> some View {
-        let isSelected = displayMode == mode
-        let accent = MonolithPalette.accent(for: colorScheme)
-        return Button {
-            withAnimation(mapAnimation(.spring(response: 0.26, dampingFraction: 0.85))) {
-                displayMode = mode
-                selectedNode = nil
-            }
-        } label: {
-            Image(systemName: systemImage)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(isSelected ? accent : .secondary)
-                .frame(width: 28, height: 24)
-                .background {
-                    if isSelected {
-                        Capsule().fill(accent.opacity(colorScheme == .dark ? 0.2 : 0.14))
+    private var visibleChapters: [KnowledgeChapter] {
+        guard showLitOnly else { return currentCatalog.chapters }
+        return currentCatalog.chapters.filter { chapter in
+            chapter.nodes.contains { (currentProgress[$0.id]?.state ?? .unlearned) != .unlearned }
+        }
+    }
+
+    private func chapterSection(_ chapter: KnowledgeChapter) -> some View {
+        let isExpanded = expandedChapters.contains(chapter.id)
+        let doneCount = chapter.nodes.filter { currentProgress[$0.id]?.state == .reviewed }.count
+        let learnedCount = chapter.nodes.filter { currentProgress[$0.id]?.state == .learned }.count
+        let isAllDone = doneCount == chapter.nodes.count && doneCount > 0
+        let hasProgress = doneCount > 0 || learnedCount > 0
+
+        return VStack(alignment: .leading, spacing: 0) {
+            Button {
+                withAnimation(mapAnimation(.spring(response: 0.30, dampingFraction: 0.94))) {
+                    if isExpanded {
+                        expandedChapters.remove(chapter.id)
+                    } else {
+                        expandedChapters.insert(chapter.id)
                     }
                 }
+            } label: {
+                HStack(alignment: .center, spacing: 10) {
+                    Text(chapter.indexLabel)
+                        .font(.caption.weight(.medium).monospacedDigit())
+                        .foregroundStyle(.tertiary)
+                        .frame(width: 20, alignment: .leading)
+
+                    Text(chapter.title)
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+
+                    Spacer(minLength: 8)
+
+                    Text("\(doneCount)/\(chapter.nodes.count)")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(
+                            isAllDone
+                                ? AnyShapeStyle(mintGreen)
+                                : (doneCount > 0 ? AnyShapeStyle(.primary) : AnyShapeStyle(.tertiary))
+                        )
+
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                }
+                .padding(.vertical, 14)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            let groups = groupedNodes(for: chapter, applyLitFilter: showLitOnly)
+            HStack(alignment: .top, spacing: 0) {
+                Rectangle()
+                    .fill(hasProgress ? mintGreen.opacity(colorScheme == .dark ? 0.30 : 0.36) : Color.primary.opacity(0.08))
+                    .frame(width: max(1, 1 / displayScale))
+                    .padding(.leading, 9)
+                    .padding(.trailing, 18)
+                    .padding(.bottom, 10)
+
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(groups.enumerated()), id: \.offset) { gIdx, group in
+                        if let groupTitle = group.title {
+                            Text(groupTitle)
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.tertiary)
+                                .padding(.top, gIdx == 0 ? 2 : 12)
+                                .padding(.bottom, 4)
+                        }
+
+                        ForEach(Array(group.entries.enumerated()), id: \.offset) { _, entry in
+                            switch entry {
+                            case let .leaf(node):
+                                nodeRow(node)
+                            case let .subGroup(subTitle, subNodes):
+                                VStack(alignment: .leading, spacing: 0) {
+                                    Text(subTitle)
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.secondary)
+                                        .padding(.top, 8)
+                                        .padding(.bottom, 2)
+
+                                    HStack(alignment: .top, spacing: 0) {
+                                        Rectangle()
+                                            .fill(Color.primary.opacity(0.07))
+                                            .frame(width: max(1, 1 / displayScale))
+                                            .padding(.leading, 6)
+                                            .padding(.trailing, 12)
+                                            .padding(.vertical, 4)
+
+                                        VStack(alignment: .leading, spacing: 0) {
+                                            ForEach(subNodes) { subNode in
+                                                nodeRow(subNode)
+                                            }
+                                        }
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.bottom, 10)
+            .opacity(isExpanded ? 1 : 0)
+            .frame(height: isExpanded ? nil : 0, alignment: .top)
+            .clipped()
+            .allowsHitTesting(isExpanded)
+            .accessibilityHidden(!isExpanded)
+        }
+    }
+
+    private func nodeRow(_ node: KnowledgeNode) -> some View {
+        let prog = currentProgress[node.id] ?? KnowledgeNodeProgress(state: .unlearned, reviewCount: 0, linkedSessionIds: [])
+        let linkedCard = bestReviewCard(for: prog)
+        let accent = MonolithPalette.accent(for: colorScheme)
+
+        return Button {
+            handleLeafTap(node, progress: prog)
+        } label: {
+            HStack(alignment: .center, spacing: 10) {
+                statusGlyph(for: prog.state, accent: accent)
+                    .frame(width: 16, height: 16)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(node.title)
+                        .font(.subheadline)
+                        .foregroundStyle(prog.state == .unlearned ? .secondary : .primary)
+                        .multilineTextAlignment(.leading)
+
+                    if let subtitle = node.subtitle {
+                        Text(subtitle)
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(1)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                if prog.state == .reviewed && prog.reviewCount > 1 {
+                    Text("\(prog.reviewCount)×")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.tertiary)
+                }
+
+                if linkedCard != nil {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.quaternary)
+                }
+            }
+            .padding(.vertical, 9)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(label)
+        .modifier(RowCardTransitionSource(cardId: linkedCard?.id, namespace: cardTransition, reduceMotion: reduceMotion))
     }
 
-    // MARK: - Mode 1: NotebookLM-style Collapsible Bezier Tree
-
-    private struct TreeLayout {
-        struct ChapterPoint {
-            let chapter: KnowledgeChapter
-            let point: CGPoint
-            let doneCount: Int
-            let state: KnowledgeMasteryState
-            let isExpanded: Bool
+    @ViewBuilder
+    private func statusGlyph(for state: KnowledgeMasteryState, accent: Color) -> some View {
+        switch state {
+        case .reviewed:
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(mintGreen)
+        case .learned:
+            Image(systemName: "circle.inset.filled")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(accent)
+        case .unlearned:
+            Image(systemName: "circle")
+                .font(.system(size: 13, weight: .regular))
+                .foregroundStyle(Color.primary.opacity(colorScheme == .dark ? 0.22 : 0.20))
         }
-        struct LeafPoint {
-            let isExpanded: Bool
-            let parentPoint: CGPoint
-            let node: KnowledgeNode
-            let point: CGPoint
-            let progress: KnowledgeNodeProgress
-        }
-        let rootPoint: CGPoint
-        let chapters: [ChapterPoint]
-        let leaves: [LeafPoint]
     }
 
-    private let treeRowHeight: CGFloat = 44
+    private var emptyLitState: some View {
+        VStack(spacing: 8) {
+            Text("当前科目还没有点亮的考点")
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(.secondary)
+            Button("查看全部考点") {
+                withAnimation(mapAnimation(.spring(response: 0.26, dampingFraction: 0.86))) {
+                    showLitOnly = false
+                }
+            }
+            .font(.caption.weight(.medium))
+            .foregroundStyle(MonolithPalette.accent(for: colorScheme))
+            .buttonStyle(.plain)
+        }
+        .frame(maxWidth: .infinity)
+    }
 
-    private func computeTreeLayout() -> TreeLayout {
-        let colX: [CGFloat] = [10, 126, 268]
+    // MARK: - Mode 2: NotebookLM-Style Native Horizontal Bezier Mind Map
+
+    private struct MindEdge: Identifiable {
+        let id: String
+        let start: CGPoint
+        let end: CGPoint
+        let state: KnowledgeMasteryState
+    }
+
+    private struct MindItem: Identifiable {
+        enum Kind {
+            case root
+            case chapter(KnowledgeChapter, done: Int, total: Int, isExpanded: Bool)
+            case topic(chapterId: String, key: String, title: String, count: Int, isExpanded: Bool)
+            case subGroup(key: String, title: String, count: Int, isExpanded: Bool)
+            case leaf(KnowledgeNode, progress: KnowledgeNodeProgress)
+        }
+        let id: String
+        let kind: Kind
+        let x: CGFloat
+        let y: CGFloat
+        let width: CGFloat
+        let state: KnowledgeMasteryState
+    }
+
+    private struct MindLayout {
+        let items: [MindItem]
+        let edges: [MindEdge]
+        let contentWidth: CGFloat
+        let contentHeight: CGFloat
+        let focusPoint: CGPoint
+        let focusSpanWidth: CGFloat
+        let focusLeadingX: CGFloat
+    }
+
+    private func computeMindLayout() -> MindLayout {
+        let hasTopics = selectedSubject == .CN
+        let colX: [CGFloat] = hasTopics ? [16, 148, 316, 488, 694] : [16, 152, 322, 322, 322]
+        let widths: [CGFloat] = hasTopics ? [104, 138, 144, 180, 172] : [104, 138, 188, 188, 188]
+        let rowSpacing: CGFloat = 46
+
+        var items: [MindItem] = []
+        var edges: [MindEdge] = []
+        var chapterAnchors: [(chapter: KnowledgeChapter, y: CGFloat, state: KnowledgeMasteryState, done: Int, isExpanded: Bool)] = []
+
         var curY: CGFloat = 34
-        var chPoints: [TreeLayout.ChapterPoint] = []
-        var leafPoints: [TreeLayout.LeafPoint] = []
+        var focusPoint = CGPoint(x: colX[1], y: 120)
+        var focusLeadingX: CGFloat = colX[0]
+        var focusSpanWidth: CGFloat = colX[1] + widths[1] + 24
 
         for chapter in currentCatalog.chapters {
-            let isExpanded = expandedChapters.contains(chapter.id)
-            var done = 0
-            var learned = 0
-            for node in chapter.nodes {
-                let st = currentProgress[node.id]?.state ?? .unlearned
-                if st == .reviewed { done += 1 }
-                else if st == .learned { learned += 1 }
-            }
+            let done = chapter.nodes.filter { currentProgress[$0.id]?.state == .reviewed }.count
+            let learned = chapter.nodes.filter { currentProgress[$0.id]?.state == .learned }.count
             let chState: KnowledgeMasteryState = (done == chapter.nodes.count && done > 0)
                 ? .reviewed
                 : ((done + learned) > 0 ? .learned : .unlearned)
+            let isChExpanded = (mindExpandedChapterId == chapter.id)
 
-            let span = isExpanded ? CGFloat(max(0, chapter.nodes.count - 1)) * treeRowHeight : 0
-            let center = CGPoint(x: colX[1], y: curY + span / 2)
-            chPoints.append(.init(chapter: chapter, point: center, doneCount: done, state: chState, isExpanded: isExpanded))
-            for (index, node) in chapter.nodes.enumerated() {
-                let progress = currentProgress[node.id] ?? KnowledgeNodeProgress(state: .unlearned, reviewCount: 0, linkedSessionIds: [])
-                let y = isExpanded ? curY + CGFloat(index) * treeRowHeight : center.y
-                leafPoints.append(.init(isExpanded: isExpanded, parentPoint: center, node: node,
-                                        point: CGPoint(x: colX[2], y: y), progress: progress))
+            if isChExpanded && hasTopics {
+                let groups = groupedNodes(for: chapter, applyLitFilter: false)
+                var topicYs: [(y: CGFloat, state: KnowledgeMasteryState)] = []
+
+                for group in groups {
+                    let topicTitle = group.title ?? chapter.title
+                    let topicKey = "\(chapter.id)::\(topicTitle)"
+                    let isTopicExpanded = (mindExpandedTopicKey == topicKey)
+                    let topicNodes = group.allNodes
+                    let tDone = topicNodes.filter { currentProgress[$0.id]?.state == .reviewed }.count
+                    let tLearned = topicNodes.filter { currentProgress[$0.id]?.state == .learned }.count
+                    let tState: KnowledgeMasteryState = (tDone == topicNodes.count && tDone > 0)
+                        ? .reviewed
+                        : ((tDone + tLearned) > 0 ? .learned : .unlearned)
+
+                    let tY: CGFloat
+                    if isTopicExpanded {
+                        var entryYs: [(y: CGFloat, state: KnowledgeMasteryState)] = []
+                        var focusedSubGroup = false
+
+                        for entry in group.entries {
+                            switch entry {
+                            case let .leaf(node):
+                                let ly = curY
+                                let prog = currentProgress[node.id] ?? KnowledgeNodeProgress(state: .unlearned, reviewCount: 0, linkedSessionIds: [])
+                                items.append(MindItem(
+                                    id: "leaf-\(node.id)",
+                                    kind: .leaf(node, progress: prog),
+                                    x: colX[3], y: ly, width: widths[3],
+                                    state: prog.state
+                                ))
+                                entryYs.append((ly, prog.state))
+                                curY += rowSpacing
+
+                            case let .subGroup(subTitle, subNodes):
+                                let sgKey = "\(topicKey)::\(subTitle)"
+                                let isSGExpanded = (mindExpandedSubGroupKey == sgKey)
+                                let sgDone = subNodes.filter { currentProgress[$0.id]?.state == .reviewed }.count
+                                let sgLearned = subNodes.filter { currentProgress[$0.id]?.state == .learned }.count
+                                let sgState: KnowledgeMasteryState = (sgDone == subNodes.count && sgDone > 0)
+                                    ? .reviewed
+                                    : ((sgDone + sgLearned) > 0 ? .learned : .unlearned)
+
+                                let sgY: CGFloat
+                                if isSGExpanded {
+                                    var subYs: [CGFloat] = []
+                                    for subNode in subNodes {
+                                        let sly = curY
+                                        subYs.append(sly)
+                                        let prog = currentProgress[subNode.id] ?? KnowledgeNodeProgress(state: .unlearned, reviewCount: 0, linkedSessionIds: [])
+                                        items.append(MindItem(
+                                            id: "leaf-\(subNode.id)",
+                                            kind: .leaf(subNode, progress: prog),
+                                            x: colX[4], y: sly, width: widths[4],
+                                            state: prog.state
+                                        ))
+                                        curY += rowSpacing
+                                    }
+                                    sgY = ((subYs.first ?? curY) + (subYs.last ?? curY)) / 2
+                                    for (sIdx, subNode) in subNodes.enumerated() {
+                                        let st = currentProgress[subNode.id]?.state ?? .unlearned
+                                        edges.append(MindEdge(
+                                            id: "e-\(sgKey)-\(subNode.id)",
+                                            start: CGPoint(x: colX[3] + widths[3], y: sgY),
+                                            end: CGPoint(x: colX[4], y: subYs[sIdx]),
+                                            state: st
+                                        ))
+                                    }
+                                    focusPoint = CGPoint(x: colX[3], y: sgY)
+                                    focusLeadingX = colX[2]
+                                    focusSpanWidth = (colX[4] + widths[4]) - colX[2] + 24
+                                    focusedSubGroup = true
+                                } else {
+                                    sgY = curY
+                                    curY += rowSpacing
+                                }
+
+                                items.append(MindItem(
+                                    id: "sg-\(sgKey)",
+                                    kind: .subGroup(key: sgKey, title: subTitle, count: subNodes.count, isExpanded: isSGExpanded),
+                                    x: colX[3], y: sgY, width: widths[3],
+                                    state: sgState
+                                ))
+                                entryYs.append((sgY, sgState))
+                            }
+                        }
+
+                        tY = ((entryYs.first?.y ?? curY) + (entryYs.last?.y ?? curY)) / 2
+                        for (idx, ey) in entryYs.enumerated() {
+                            edges.append(MindEdge(
+                                id: "e-\(topicKey)-e\(idx)",
+                                start: CGPoint(x: colX[2] + widths[2], y: tY),
+                                end: CGPoint(x: colX[3], y: ey.y),
+                                state: ey.state
+                            ))
+                        }
+                        if !focusedSubGroup {
+                            focusPoint = CGPoint(x: colX[2], y: tY)
+                            focusLeadingX = colX[1]
+                            focusSpanWidth = (colX[3] + widths[3]) - colX[1] + 24
+                        }
+                    } else {
+                        tY = curY
+                        curY += rowSpacing
+                    }
+
+                    items.append(MindItem(
+                        id: "topic-\(topicKey)",
+                        kind: .topic(chapterId: chapter.id, key: topicKey, title: topicTitle, count: group.entries.count, isExpanded: isTopicExpanded),
+                        x: colX[2], y: tY, width: widths[2],
+                        state: tState
+                    ))
+                    topicYs.append((tY, tState))
+                }
+
+                let chY = ((topicYs.first?.y ?? curY) + (topicYs.last?.y ?? curY)) / 2
+                chapterAnchors.append((chapter, chY, chState, done, true))
+                for (idx, ty) in topicYs.enumerated() {
+                    edges.append(MindEdge(
+                        id: "e-\(chapter.id)-t\(idx)",
+                        start: CGPoint(x: colX[1] + widths[1], y: chY),
+                        end: CGPoint(x: colX[2], y: ty.y),
+                        state: ty.state
+                    ))
+                }
+                if mindExpandedTopicKey == nil {
+                    focusPoint = CGPoint(x: colX[1], y: chY)
+                    focusLeadingX = colX[0]
+                    focusSpanWidth = (colX[2] + widths[2]) - colX[0] + 24
+                }
+                curY += 12
+            } else if isChExpanded && !hasTopics {
+                var leafYs: [CGFloat] = []
+                for node in chapter.nodes {
+                    let ly = curY
+                    leafYs.append(ly)
+                    let prog = currentProgress[node.id] ?? KnowledgeNodeProgress(state: .unlearned, reviewCount: 0, linkedSessionIds: [])
+                    items.append(MindItem(
+                        id: "leaf-\(node.id)",
+                        kind: .leaf(node, progress: prog),
+                        x: colX[2], y: ly, width: widths[2],
+                        state: prog.state
+                    ))
+                    curY += rowSpacing
+                }
+                let chY = ((leafYs.first ?? curY) + (leafYs.last ?? curY)) / 2
+                chapterAnchors.append((chapter, chY, chState, done, true))
+                for (idx, node) in chapter.nodes.enumerated() {
+                    let st = currentProgress[node.id]?.state ?? .unlearned
+                    edges.append(MindEdge(
+                        id: "e-\(chapter.id)-\(node.id)",
+                        start: CGPoint(x: colX[1] + widths[1], y: chY),
+                        end: CGPoint(x: colX[2], y: leafYs[idx]),
+                        state: st
+                    ))
+                }
+                focusPoint = CGPoint(x: colX[1], y: chY)
+                focusLeadingX = colX[1] - 16
+                focusSpanWidth = (colX[2] + widths[2]) - colX[1] + 34
+                curY += 12
+            } else {
+                let chY = curY
+                chapterAnchors.append((chapter, chY, chState, done, false))
+                curY += rowSpacing
             }
-            curY += span + treeRowHeight + (isExpanded ? 14 : 8)
         }
 
-        let rootY: CGFloat = chPoints.isEmpty ? 80 : ((chPoints.first!.point.y + chPoints.last!.point.y) / 2)
-        return TreeLayout(rootPoint: CGPoint(x: colX[0], y: rootY), chapters: chPoints, leaves: leafPoints)
+        let rootY = ((chapterAnchors.first?.y ?? 100) + (chapterAnchors.last?.y ?? 100)) / 2
+        let totalDone = currentProgress.values.filter { $0.state == .reviewed }.count
+        let rootState: KnowledgeMasteryState = totalDone > 0 ? .reviewed : .learned
+        items.append(MindItem(
+            id: "root-\(selectedSubject.rawValue)",
+            kind: .root,
+            x: colX[0], y: rootY, width: widths[0],
+            state: rootState
+        ))
+
+        for anchor in chapterAnchors {
+            edges.append(MindEdge(
+                id: "e-root-\(anchor.chapter.id)",
+                start: CGPoint(x: colX[0] + widths[0], y: rootY),
+                end: CGPoint(x: colX[1], y: anchor.y),
+                state: anchor.state
+            ))
+            items.append(MindItem(
+                id: "ch-\(anchor.chapter.id)",
+                kind: .chapter(anchor.chapter, done: anchor.done, total: anchor.chapter.nodes.count, isExpanded: anchor.isExpanded),
+                x: colX[1], y: anchor.y, width: widths[1],
+                state: anchor.state
+            ))
+        }
+
+        if mindExpandedChapterId == nil {
+            focusPoint = CGPoint(x: colX[0], y: rootY)
+            focusLeadingX = colX[0] - 12
+            focusSpanWidth = (colX[1] + widths[1]) + 24
+        }
+
+        return MindLayout(
+            items: items,
+            edges: edges,
+            contentWidth: colX[4] + widths[4] + 40,
+            contentHeight: max(curY + 40, 320),
+            focusPoint: focusPoint,
+            focusSpanWidth: focusSpanWidth,
+            focusLeadingX: focusLeadingX
+        )
     }
 
-    private var bezierTreeCanvas: some View {
-        let layout = computeTreeLayout()
-        let effectiveScale = min(1.4, max(0.55, zoomScale * pinchDelta))
+    private var notebookMindMapCanvas: some View {
+        let layout = computeMindLayout()
+        let effectiveScale = min(1.5, max(0.52, mindZoom * mindPinchDelta))
         let effectiveOffset = CGSize(
-            width: panOffset.width + dragDelta.width,
-            height: panOffset.height + dragDelta.height
+            width: mindPan.width + mindDragDelta.width,
+            height: mindPan.height + mindDragDelta.height
         )
-        let totalDone = currentProgress.values.filter { $0.state == .reviewed }.count
-        let totalNodes = currentCatalog.allNodes.count
 
         return ZStack(alignment: .bottomTrailing) {
-            GeometryReader { _ in
+            GeometryReader { geo in
                 ZStack(alignment: .topLeading) {
-                    ForEach(layout.chapters, id: \.chapter.id) { ch in
-                        branch(from: CGPoint(x: layout.rootPoint.x + 92, y: layout.rootPoint.y),
-                               to: ch.point, state: ch.state)
-                    }
-                    ForEach(layout.leaves, id: \.node.id) { leaf in
-                        branch(from: CGPoint(x: leaf.parentPoint.x + 124, y: leaf.parentPoint.y),
-                               to: leaf.point, state: leaf.progress.state)
-                            .opacity(leaf.isExpanded ? 1 : 0)
-                            .animation(mapAnimation(mapSpring), value: leaf.isExpanded)
-                    }
-
-                    treeNodePill(
-                        title: "\(selectedSubject.shortNameZh) \(totalDone)/\(totalNodes)",
-                        state: totalDone > 0 ? .reviewed : .learned,
-                        isRoot: true,
-                        trailingChevron: nil
-                    )
-                    .position(x: layout.rootPoint.x + 46, y: layout.rootPoint.y)
-                    .animation(reduceMotion ? nil : mapSpring, value: layout.rootPoint)
-
-                    ForEach(layout.chapters, id: \.chapter.id) { cp in
-                        Button {
-                            withAnimation(mapAnimation(mapSpring)) {
-                                if expandedChapters.contains(cp.chapter.id) {
-                                    expandedChapters.remove(cp.chapter.id)
-                                } else {
-                                    expandedChapters.insert(cp.chapter.id)
-                                }
-                                let halfSpan = CGFloat(max(0, cp.chapter.nodes.count - 1)) * treeRowHeight / 2
-                                panOffset.height += (cp.isExpanded ? halfSpan : -halfSpan) * effectiveScale
-                            }
-                        } label: {
-                            treeNodePill(
-                                title: "\(cp.chapter.title) \(cp.doneCount)/\(cp.chapter.nodes.count)",
-                                state: cp.state,
-                                isRoot: false,
-                                trailingChevron: cp.isExpanded ? "chevron.left" : "chevron.right"
+                    ForEach(layout.edges) { edge in
+                        NotebookBranchCurve(start: edge.start, end: edge.end)
+                            .stroke(
+                                mindEdgeColor(for: edge.state),
+                                style: StrokeStyle(lineWidth: edge.state == .unlearned ? 1.1 : 1.5, lineCap: .round)
                             )
-                        }
-                        .buttonStyle(.plain)
-                        .position(x: cp.point.x + 62, y: cp.point.y)
-                        .animation(reduceMotion ? nil : mapSpring, value: cp.point)
+                            .allowsHitTesting(false)
                     }
 
-                    ForEach(layout.leaves, id: \.node.id) { lp in
-                        Button {
-                            withAnimation(mapAnimation(.spring(response: 0.25, dampingFraction: 0.85))) {
-                                selectedNode = lp.node
-                            }
-                        } label: {
-                            treeNodePill(
-                                title: lp.node.title,
-                                state: lp.progress.state,
-                                isRoot: false,
-                                trailingChevron: nil,
-                                isHighlighted: selectedNode?.id == lp.node.id
-                            )
-                        }
-                        .buttonStyle(.plain)
-                        .position(x: lp.point.x + 76, y: lp.point.y)
-                        .animation(reduceMotion ? nil : mapSpring, value: lp.point)
-                        .opacity(lp.isExpanded ? 1 : 0)
-                        .animation(mapAnimation(mapSpring), value: lp.isExpanded)
-                        .allowsHitTesting(lp.isExpanded)
-                        .accessibilityHidden(!lp.isExpanded)
+                    ForEach(layout.items) { item in
+                        mindNodeView(item, in: geo.size)
+                            .position(x: item.x + item.width / 2, y: item.y)
                     }
                 }
-                .frame(width: 900, height: 1200, alignment: .topLeading)
+                .frame(width: layout.contentWidth, height: layout.contentHeight, alignment: .topLeading)
                 .scaleEffect(effectiveScale, anchor: .topLeading)
                 .offset(effectiveOffset)
-                .animation(reduceMotion ? nil : mapSpring, value: expandedChapters)
+                .animation(reduceMotion ? nil : mapSpring, value: mindExpandedChapterId)
+                .animation(reduceMotion ? nil : mapSpring, value: mindExpandedTopicKey)
+                .animation(reduceMotion ? nil : mapSpring, value: mindExpandedSubGroupKey)
+                .onAppear {
+                    mindViewportSize = geo.size
+                    if !mindDidInitialFocus {
+                        mindDidInitialFocus = true
+                        focusMindCamera(on: layout, in: geo.size, animated: false)
+                    }
+                }
+                .onChange(of: geo.size) { _, newSize in
+                    mindViewportSize = newSize
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipped()
             .contentShape(Rectangle())
             .gesture(
                 DragGesture()
-                    .onChanged { value in dragDelta = value.translation }
+                    .onChanged { value in mindDragDelta = value.translation }
                     .onEnded { value in
-                        panOffset.width += value.translation.width
-                        panOffset.height += value.translation.height
-                        dragDelta = .zero
+                        mindPan.width += value.translation.width
+                        mindPan.height += value.translation.height
+                        mindDragDelta = .zero
                     }
             )
             .simultaneousGesture(
                 MagnifyGesture()
-                    .onChanged { value in pinchDelta = value.magnification }
+                    .onChanged { value in mindPinchDelta = value.magnification }
                     .onEnded { value in
-                        zoomScale = min(1.4, max(0.55, zoomScale * value.magnification))
-                        pinchDelta = 1.0
+                        mindZoom = min(1.5, max(0.52, mindZoom * value.magnification))
+                        mindPinchDelta = 1.0
                     }
             )
 
-            if let node = selectedNode {
-                nodeInspectorToast(for: node)
-                    .padding(.leading, 12)
-                    .padding(.trailing, 56)
-                    .padding(.bottom, 12)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
-
-            VStack(spacing: 6) {
-                zoomCircleButton("plus") {
-                    withAnimation(mapAnimation(.spring(response: 0.25, dampingFraction: 0.85))) {
-                        zoomScale = min(1.4, zoomScale + 0.15)
+            // Minimal floating zoom controls
+            HStack(spacing: 2) {
+                mindControlButton("minus") {
+                    withAnimation(mapAnimation(.spring(response: 0.25, dampingFraction: 0.86))) {
+                        mindZoom = max(0.52, mindZoom - 0.14)
                     }
                 }
-                zoomCircleButton("minus") {
-                    withAnimation(mapAnimation(.spring(response: 0.25, dampingFraction: 0.85))) {
-                        zoomScale = max(0.55, zoomScale - 0.15)
+                mindControlButton("plus") {
+                    withAnimation(mapAnimation(.spring(response: 0.25, dampingFraction: 0.86))) {
+                        mindZoom = min(1.5, mindZoom + 0.14)
                     }
                 }
-                zoomCircleButton("scope") {
-                    withAnimation(mapAnimation(.spring(response: 0.3, dampingFraction: 0.85))) {
-                        resetCamera()
-                    }
+                mindControlButton("scope") {
+                    focusMindCamera(on: layout, in: mindViewportSize, animated: true)
                 }
             }
-            .padding(12)
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
-        .monolithGlassCard(cornerRadius: 28)
-    }
-
-    private var mapSpring: Animation { .spring(response: 0.3, dampingFraction: 0.84) }
-
-    private struct BranchCurve: Shape {
-        var start: CGPoint
-        var end: CGPoint
-
-        var animatableData: AnimatablePair<CGFloat, CGFloat> {
-            get { AnimatablePair(start.y, end.y) }
-            set { start.y = newValue.first; end.y = newValue.second }
-        }
-
-        func path(in rect: CGRect) -> Path {
-            Path { path in
-                let midX = (start.x + end.x) / 2
-                path.move(to: start)
-                path.addCurve(to: end, control1: CGPoint(x: midX, y: start.y),
-                              control2: CGPoint(x: midX, y: end.y))
-            }
+            .padding(4)
+            .background(.ultraThinMaterial, in: Capsule())
+            .overlay(Capsule().strokeBorder(Color.primary.opacity(0.10), lineWidth: 1 / displayScale))
+            .padding(.trailing, 8)
+            .padding(.bottom, 12)
         }
     }
 
-    private func branch(from start: CGPoint, to end: CGPoint, state: KnowledgeMasteryState) -> some View {
-        let strokeColor: Color
-        let style: StrokeStyle
-        switch state {
-        case .reviewed:
-            strokeColor = mintGreen
-            style = StrokeStyle(lineWidth: 2, lineCap: .round)
-        case .learned:
-            strokeColor = MonolithPalette.accent(for: colorScheme)
-            style = StrokeStyle(lineWidth: 1.8, lineCap: .round)
-        case .unlearned:
-            strokeColor = Color.primary.opacity(colorScheme == .dark ? 0.18 : 0.16)
-            style = StrokeStyle(lineWidth: 1.3, lineCap: .round, dash: [4, 4])
+    @ViewBuilder
+    private func mindNodeView(_ item: MindItem, in viewport: CGSize) -> some View {
+        let accent = MonolithPalette.accent(for: colorScheme)
+        switch item.kind {
+        case .root:
+            Button {
+                withAnimation(mapAnimation(mapSpring)) {
+                    mindExpandedChapterId = nil
+                    mindExpandedTopicKey = nil
+                    mindExpandedSubGroupKey = nil
+                }
+                let updated = computeMindLayout()
+                focusMindCamera(on: updated, in: viewport, animated: true)
+            } label: {
+                mindPill(
+                    title: selectedSubject.shortNameZh,
+                    subtitle: nil,
+                    width: item.width,
+                    bg: colorScheme == .dark ? Color(red: 0.21, green: 0.22, blue: 0.31) : Color(red: 0.89, green: 0.90, blue: 0.97),
+                    fg: .primary,
+                    border: accent.opacity(0.35),
+                    expandChevron: nil,
+                    leadingState: nil
+                )
+            }
+            .buttonStyle(.plain)
+
+        case let .chapter(chapter, done, total, isExpanded):
+            Button {
+                withAnimation(mapAnimation(mapSpring)) {
+                    if isExpanded {
+                        mindExpandedChapterId = nil
+                        mindExpandedTopicKey = nil
+                        mindExpandedSubGroupKey = nil
+                    } else {
+                        mindExpandedChapterId = chapter.id
+                        mindExpandedSubGroupKey = nil
+                        if selectedSubject == .CN, let firstTopic = groupedNodes(for: chapter, applyLitFilter: false).first?.title {
+                            mindExpandedTopicKey = "\(chapter.id)::\(firstTopic)"
+                        } else {
+                            mindExpandedTopicKey = nil
+                        }
+                    }
+                }
+                let updated = computeMindLayout()
+                focusMindCamera(on: updated, in: viewport, animated: true)
+            } label: {
+                mindPill(
+                    title: shortChapterTitle(chapter.title),
+                    subtitle: "\(done)/\(total)",
+                    width: item.width,
+                    bg: colorScheme == .dark ? Color(red: 0.16, green: 0.19, blue: 0.25) : Color(red: 0.91, green: 0.94, blue: 0.98),
+                    fg: .primary,
+                    border: isExpanded ? accent.opacity(0.55) : Color.primary.opacity(0.08),
+                    expandChevron: isExpanded ? "chevron.left" : "chevron.right",
+                    leadingState: nil
+                )
+            }
+            .buttonStyle(.plain)
+
+        case let .topic(_, key, title, count, isExpanded):
+            Button {
+                withAnimation(mapAnimation(mapSpring)) {
+                    mindExpandedTopicKey = isExpanded ? nil : key
+                    mindExpandedSubGroupKey = nil
+                }
+                let updated = computeMindLayout()
+                focusMindCamera(on: updated, in: viewport, animated: true)
+            } label: {
+                mindPill(
+                    title: title,
+                    subtitle: isExpanded ? nil : "\(count)",
+                    width: item.width,
+                    bg: colorScheme == .dark ? Color(red: 0.14, green: 0.20, blue: 0.21) : Color(red: 0.90, green: 0.95, blue: 0.95),
+                    fg: .primary,
+                    border: isExpanded ? mintGreen.opacity(0.45) : Color.primary.opacity(0.08),
+                    expandChevron: isExpanded ? "chevron.left" : "chevron.right",
+                    leadingState: nil
+                )
+            }
+            .buttonStyle(.plain)
+
+        case let .subGroup(key, title, count, isExpanded):
+            Button {
+                withAnimation(mapAnimation(mapSpring)) {
+                    mindExpandedSubGroupKey = isExpanded ? nil : key
+                }
+                let updated = computeMindLayout()
+                focusMindCamera(on: updated, in: viewport, animated: true)
+            } label: {
+                mindPill(
+                    title: title,
+                    subtitle: isExpanded ? nil : "\(count)",
+                    width: item.width,
+                    bg: colorScheme == .dark ? Color(red: 0.14, green: 0.21, blue: 0.19) : Color(red: 0.90, green: 0.96, blue: 0.93),
+                    fg: .primary,
+                    border: isExpanded ? mintGreen.opacity(0.50) : Color.primary.opacity(0.10),
+                    expandChevron: isExpanded ? "chevron.left" : "chevron.right",
+                    leadingState: nil
+                )
+            }
+            .buttonStyle(.plain)
+
+        case let .leaf(node, prog):
+            let linkedCard = bestReviewCard(for: prog)
+            Button {
+                handleLeafTap(node, progress: prog)
+            } label: {
+                mindPill(
+                    title: node.title,
+                    subtitle: nil,
+                    width: item.width,
+                    bg: mindLeafFill(for: prog.state, accent: accent),
+                    fg: prog.state == .unlearned ? .secondary : .primary,
+                    border: mindLeafBorder(for: prog.state, accent: accent),
+                    expandChevron: nil,
+                    leadingState: prog.state
+                )
+            }
+            .buttonStyle(.plain)
+            .modifier(RowCardTransitionSource(cardId: linkedCard?.id, namespace: cardTransition, reduceMotion: reduceMotion))
         }
-        return BranchCurve(start: start, end: end)
-            .stroke(strokeColor, style: style)
-            .animation(reduceMotion ? nil : mapSpring, value: expandedChapters)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
     }
 
-    private func treeNodePill(
+    private func mindPill(
         title: String,
-        state: KnowledgeMasteryState,
-        isRoot: Bool,
-        trailingChevron: String?,
-        isHighlighted: Bool = false
+        subtitle: String?,
+        width: CGFloat,
+        bg: Color,
+        fg: Color,
+        border: Color,
+        expandChevron: String?,
+        leadingState: KnowledgeMasteryState?
     ) -> some View {
-        let colors = colorsForState(state, isRoot: isRoot)
+        let accent = MonolithPalette.accent(for: colorScheme)
         return HStack(spacing: 6) {
-            Text(title)
-                .font(.caption.weight(isRoot ? .bold : .semibold))
-                .foregroundStyle(colors.fg)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
+            if let leadingState {
+                statusGlyph(for: leadingState, accent: accent)
+                    .scaleEffect(0.85)
+            }
 
-            if let trailingChevron {
-                Image(systemName: trailingChevron)
-                    .font(.system(size: 9, weight: .bold))
-                    .foregroundStyle(colors.fg.opacity(0.85))
-                    .frame(width: 16, height: 16)
-                    .background(Circle().fill(Color.primary.opacity(0.08)))
+            Text(title)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(fg)
+                .lineLimit(1)
+                .minimumScaleFactor(0.74)
+
+            Spacer(minLength: 2)
+
+            if let subtitle {
+                Text(subtitle)
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.tertiary)
+                    .fixedSize()
+            }
+
+            if let expandChevron {
+                Image(systemName: expandChevron)
+                    .font(.system(size: 8, weight: .bold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 15, height: 15)
+                    .background(Circle().fill(Color.primary.opacity(0.09)))
             }
         }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 7)
-        .frame(width: isRoot ? 92 : (trailingChevron == nil ? 152 : 124))
-        .background(
-            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .fill(colors.bg)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .strokeBorder(isHighlighted ? Color.primary.opacity(0.55) : colors.border, lineWidth: isHighlighted ? 1.5 : 1)
-        )
-        .shadow(color: colors.glow, radius: 10, y: 2)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 8)
+        .frame(width: width)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(bg))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(border, lineWidth: 1 / displayScale))
     }
 
-    private func zoomCircleButton(_ systemImage: String, action: @escaping () -> Void) -> some View {
+    private func mindControlButton(_ systemImage: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: systemImage)
-                .font(.caption.weight(.bold))
+                .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(.primary)
-                .frame(width: 34, height: 34)
-                .background(Circle().fill(.ultraThinMaterial))
-                .overlay(Circle().strokeBorder(Color.primary.opacity(0.14), lineWidth: 1 / displayScale))
+                .frame(width: 30, height: 28)
         }
         .buttonStyle(.plain)
     }
 
-    private func nodeInspectorToast(for node: KnowledgeNode) -> some View {
-        let prog = currentProgress[node.id] ?? KnowledgeNodeProgress(state: .unlearned, reviewCount: 0, linkedSessionIds: [])
-        let linkedCard = bestReviewCard(for: prog)
-        let accent = MonolithPalette.accent(for: colorScheme)
+    private func focusMindCamera(on layout: MindLayout, in viewport: CGSize, animated: Bool) {
+        let vw = max(viewport.width, 320)
+        let vh = max(viewport.height, 420)
+        let targetZoom = min(1.0, max(0.58, (vw - 10) / max(layout.focusSpanWidth, 260)))
+        let targetX = -(layout.focusLeadingX - 6) * targetZoom
+        let scaledH = layout.contentHeight * targetZoom
+        let targetY: CGFloat = scaledH < vh - 80
+            ? (vh - 60 - scaledH) / 2
+            : min(28, vh * 0.42 - layout.focusPoint.y * targetZoom)
 
-        return HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(node.title)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                Text(statusDescription(prog))
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 4)
-            if let linkedCard {
-                Button("看复习卡") {
-                inspectingCard = linkedCard
-                }
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(accent)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(accent.opacity(0.16), in: Capsule())
-                .buttonStyle(.plain)
-            } else {
-                Button("去专注") {
-                    coordinator.selectTask("\(selectedSubject.shortNameZh) · \(node.title)")
-                    coordinator.selectedTab = .timer
-                }
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(accent)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(accent.opacity(0.16), in: Capsule())
-                .buttonStyle(.plain)
-            }
+        let apply = {
+            mindZoom = targetZoom
+            mindPan = CGSize(width: targetX, height: targetY)
+            mindDragDelta = .zero
+            mindPinchDelta = 1.0
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1 / displayScale)
-        )
+        if animated {
+            withAnimation(mapAnimation(mapSpring)) { apply() }
+        } else {
+            apply()
+        }
     }
 
-    // MARK: - Mode 2: Chapter Star-Map Wall
-
-    private var starMapScrollView: some View {
-        let total = currentCatalog.allNodes.count
-        let done = currentProgress.values.filter { $0.state == .reviewed }.count
-        let learned = currentProgress.values.filter { $0.state == .learned }.count
-        let doneRatio = total > 0 ? Double(done) / Double(total) : 0
-        let learnedRatio = total > 0 ? Double(learned) / Double(total) : 0
-        let pct = Int(round(doneRatio * 100))
-
-        return ScrollView {
-            LazyVStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(alignment: .firstTextBaseline) {
-                        Text("\(selectedSubject.shortNameZh) 点亮进度")
-                            .font(.subheadline.weight(.semibold))
-                        Spacer()
-                        Text("\(pct)%")
-                            .font(.headline.monospacedDigit())
-                            .foregroundStyle(mintGreen)
-                        Text("(\(done)/\(total))")
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    }
-
-                    GeometryReader { geo in
-                        HStack(spacing: 0) {
-                            Rectangle()
-                                .fill(mintGreen)
-                                .frame(width: max(0, geo.size.width * doneRatio))
-                            Rectangle()
-                                .fill(MonolithPalette.accent(for: colorScheme))
-                                .frame(width: max(0, geo.size.width * learnedRatio))
-                            Spacer(minLength: 0)
-                        }
-                        .background(Color.primary.opacity(0.08))
-                        .clipShape(Capsule())
-                    }
-                    .frame(height: 6)
-                }
-                .padding(14)
-                .monolithGlassCard(cornerRadius: 20)
-
-                ForEach(currentCatalog.chapters) { chapter in
-                    chapterStarCard(chapter)
-                }
-            }
-            .padding(.bottom, 18)
+    private func resetMindMapForCurrentSubject() {
+        let firstChapter = currentCatalog.chapters.first
+        mindExpandedChapterId = firstChapter?.id
+        mindExpandedSubGroupKey = nil
+        if selectedSubject == .CN, let firstChapter,
+           let firstTopic = groupedNodes(for: firstChapter, applyLitFilter: false).first?.title {
+            mindExpandedTopicKey = "\(firstChapter.id)::\(firstTopic)"
+        } else {
+            mindExpandedTopicKey = nil
         }
-        .scrollIndicators(.hidden)
+        if layoutMode == .mindMap {
+            let layout = computeMindLayout()
+            focusMindCamera(on: layout, in: mindViewportSize, animated: true)
+        }
     }
 
-    private func chapterStarCard(_ chapter: KnowledgeChapter) -> some View {
-        let done = chapter.nodes.filter { currentProgress[$0.id]?.state == .reviewed }.count
-        let isAllDone = done == chapter.nodes.count && done > 0
+    private func mindEdgeColor(for state: KnowledgeMasteryState) -> Color {
+        switch state {
+        case .reviewed:
+            return mintGreen.opacity(colorScheme == .dark ? 0.55 : 0.65)
+        case .learned:
+            return MonolithPalette.accent(for: colorScheme).opacity(0.55)
+        case .unlearned:
+            return Color.primary.opacity(colorScheme == .dark ? 0.16 : 0.18)
+        }
+    }
 
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("\(chapter.indexLabel)  \(chapter.title)")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.primary)
-                Spacer()
-                Text("\(done) / \(chapter.nodes.count)")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(isAllDone ? mintGreen : .secondary)
-            }
+    private func mindLeafFill(for state: KnowledgeMasteryState, accent: Color) -> Color {
+        switch state {
+        case .reviewed:
+            return colorScheme == .dark ? Color(red: 0.13, green: 0.21, blue: 0.17) : mintGreen.opacity(0.12)
+        case .learned:
+            return colorScheme == .dark ? Color(red: 0.15, green: 0.19, blue: 0.24) : accent.opacity(0.12)
+        case .unlearned:
+            return colorScheme == .dark ? MonolithPalette.graphiteCard : Color(uiColor: .secondarySystemGroupedBackground)
+        }
+    }
 
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 138), spacing: 8)], alignment: .leading, spacing: 8) {
-                ForEach(chapter.nodes) { node in
-                    let prog = currentProgress[node.id] ?? KnowledgeNodeProgress(state: .unlearned, reviewCount: 0, linkedSessionIds: [])
-                    let colors = colorsForState(prog.state, isRoot: false)
-                    let symbol = prog.state == .reviewed ? "sparkle" : (prog.state == .learned ? "circle.lefthalf.filled" : "circle")
+    private func mindLeafBorder(for state: KnowledgeMasteryState, accent: Color) -> Color {
+        switch state {
+        case .reviewed: return mintGreen.opacity(0.38)
+        case .learned: return accent.opacity(0.36)
+        case .unlearned: return Color.primary.opacity(0.07)
+        }
+    }
 
-                    Button {
-                        if let card = bestReviewCard(for: prog) {
-                            inspectingCard = card
-                        } else {
-                            coordinator.selectTask("\(selectedSubject.shortNameZh) · \(node.title)")
-                            coordinator.selectedTab = .timer
-                        }
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: symbol)
-                                .font(.system(size: 10, weight: .semibold))
-                            Text(node.title)
-                                .font(.caption.weight(.medium))
-                                .lineLimit(1)
-                            Spacer(minLength: 0)
-                        }
-                        .foregroundStyle(colors.fg)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 9)
-                        .background(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .fill(colors.bg)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .strokeBorder(colors.border, lineWidth: 1)
-                        )
-                    }
-                    .buttonStyle(.plain)
+    // MARK: - Shared Actions & Sub-topic Grouping
+
+    private func handleLeafTap(_ node: KnowledgeNode, progress: KnowledgeNodeProgress) {
+        if let linkedCard = bestReviewCard(for: progress) {
+            inspectingCard = linkedCard
+        } else {
+            pendingFocusNode = node
+        }
+    }
+
+    private enum GroupEntry {
+        case leaf(KnowledgeNode)
+        case subGroup(title: String, nodes: [KnowledgeNode])
+    }
+
+    private struct NodeGroup {
+        let title: String?
+        let entries: [GroupEntry]
+
+        var allNodes: [KnowledgeNode] {
+            entries.flatMap { entry -> [KnowledgeNode] in
+                switch entry {
+                case let .leaf(node): return [node]
+                case let .subGroup(_, nodes): return nodes
                 }
             }
         }
-        .padding(14)
-        .monolithGlassCard(cornerRadius: 20)
     }
+
+    private enum TopicSpecEntry {
+        case id(String)
+        case subGroup(String, [String])
+    }
+
+    private func groupedNodes(for chapter: KnowledgeChapter, applyLitFilter: Bool) -> [NodeGroup] {
+        let filteredNodes = applyLitFilter
+            ? chapter.nodes.filter { (currentProgress[$0.id]?.state ?? .unlearned) != .unlearned }
+            : chapter.nodes
+
+        guard selectedSubject == .CN, let specs = Self.cnSubtopics[chapter.id] else {
+            return filteredNodes.isEmpty ? [] : [NodeGroup(title: nil, entries: filteredNodes.map { .leaf($0) })]
+        }
+
+        let byId = Dictionary(uniqueKeysWithValues: filteredNodes.map { ($0.id, $0) })
+        var usedIds = Set<String>()
+        var groups: [NodeGroup] = []
+
+        for (title, specEntries) in specs {
+            var resolvedEntries: [GroupEntry] = []
+            for spec in specEntries {
+                switch spec {
+                case let .id(nodeId):
+                    if let node = byId[nodeId] {
+                        resolvedEntries.append(.leaf(node))
+                        usedIds.insert(node.id)
+                    }
+                case let .subGroup(subTitle, ids):
+                    let matched = ids.compactMap { byId[$0] }
+                    if !matched.isEmpty {
+                        resolvedEntries.append(.subGroup(title: subTitle, nodes: matched))
+                        usedIds.formUnion(matched.map(\.id))
+                    }
+                }
+            }
+            if !resolvedEntries.isEmpty {
+                groups.append(NodeGroup(title: title, entries: resolvedEntries))
+            }
+        }
+
+        let remaining = filteredNodes.filter { !usedIds.contains($0.id) }
+        if !remaining.isEmpty {
+            groups.append(NodeGroup(title: "其他", entries: remaining.map { .leaf($0) }))
+        }
+        return groups
+    }
+
+    private static let cnSubtopics: [String: [(String, [TopicSpecEntry])]] = [
+        "CN.01": [
+            ("计算机网络概述", [
+                .id("CN.01.01"),
+                .id("CN.01.02"),
+                .id("CN.01.03"),
+                .subGroup("数据交换技术", ["CN.01.04", "CN.01.05", "CN.01.06"]),
+                .id("CN.01.07"),
+                .subGroup("计算机网络性能指标", ["CN.01.08", "CN.01.09", "CN.01.10", "CN.01.11", "CN.01.12", "CN.01.13"])
+            ]),
+            ("计算机网络体系结构与参考模型", [
+                .id("CN.01.14"),
+                .id("CN.01.15"),
+                .id("CN.01.16")
+            ])
+        ],
+        "CN.02": [
+            ("通信基础", [.id("CN.02.01"), .id("CN.02.02"), .id("CN.02.03")]),
+            ("传输介质", [.id("CN.02.04"), .id("CN.02.05")]),
+            ("物理层设备", [.id("CN.02.06"), .id("CN.02.07")])
+        ],
+        "CN.03": [
+            ("数据链路层的功能", [.id("CN.03.01"), .id("CN.03.02"), .id("CN.03.03"), .id("CN.03.04")]),
+            ("组帧", [.id("CN.03.05"), .id("CN.03.06"), .id("CN.03.07"), .id("CN.03.08")]),
+            ("差错控制", [.id("CN.03.09"), .id("CN.03.10")]),
+            ("流量控制与可靠传输机制", [.id("CN.03.11"), .id("CN.03.12"), .id("CN.03.13")]),
+            ("介质访问控制", [.id("CN.03.14"), .id("CN.03.15"), .id("CN.03.16")]),
+            ("局域网", [.id("CN.03.17"), .id("CN.03.18"), .id("CN.03.19"), .id("CN.03.20")]),
+            ("广域网", [.id("CN.03.21"), .id("CN.03.22")]),
+            ("数据链路层设备", [.id("CN.03.23"), .id("CN.03.24")])
+        ],
+        "CN.04": [
+            ("网络层的功能", [.id("CN.04.01"), .id("CN.04.02"), .id("CN.04.03"), .id("CN.04.04")]),
+            ("IPv4", [.id("CN.04.05"), .id("CN.04.06"), .id("CN.04.07"), .id("CN.04.08"), .id("CN.04.09"), .id("CN.04.10")]),
+            ("IPv6", [.id("CN.04.11"), .id("CN.04.12"), .id("CN.04.13")]),
+            ("路由算法与路由协议", [.id("CN.04.14"), .id("CN.04.15"), .id("CN.04.16"), .id("CN.04.17")]),
+            ("IP 多播", [.id("CN.04.18"), .id("CN.04.19")]),
+            ("移动 IP", [.id("CN.04.20")]),
+            ("网络层设备", [.id("CN.04.21"), .id("CN.04.22")])
+        ],
+        "CN.05": [
+            ("传输层提供的服务", [.id("CN.05.01"), .id("CN.05.02"), .id("CN.05.03")]),
+            ("用户数据报协议 (UDP)", [.id("CN.05.04"), .id("CN.05.05")]),
+            ("传输控制协议 (TCP)", [.id("CN.05.06"), .id("CN.05.07"), .id("CN.05.08"), .id("CN.05.09"), .id("CN.05.10"), .id("CN.05.11")])
+        ],
+        "CN.06": [
+            ("网络应用模型", [.id("CN.06.01"), .id("CN.06.02")]),
+            ("域名系统 (DNS)", [.id("CN.06.03"), .id("CN.06.04"), .id("CN.06.05")]),
+            ("文件传输协议 (FTP)", [.id("CN.06.06")]),
+            ("电子邮件", [.id("CN.06.07"), .id("CN.06.08")]),
+            ("万维网 (WWW)", [.id("CN.06.09"), .id("CN.06.10")])
+        ]
+    ]
 
     // MARK: - Helpers
+
+    private var mapSpring: Animation { .spring(response: 0.30, dampingFraction: 0.86) }
+
+    private var hairline: some View {
+        Rectangle()
+            .fill(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.09))
+            .frame(height: 1 / displayScale)
+    }
 
     private var mintGreen: Color {
         colorScheme == .dark
@@ -675,69 +1276,52 @@ struct KnowledgeMapView: View {
             : Color(red: 44.0 / 255.0, green: 138.0 / 255.0, blue: 98.0 / 255.0)
     }
 
-    private var cardSurface: Color {
-        colorScheme == .dark ? MonolithPalette.graphiteCard : Color(uiColor: .secondarySystemGroupedBackground)
-    }
-
-    private func colorsForState(_ state: KnowledgeMasteryState, isRoot: Bool) -> (bg: Color, border: Color, fg: Color, glow: Color) {
-        let accent = MonolithPalette.accent(for: colorScheme)
-        if isRoot {
-            return (
-                bg: colorScheme == .dark ? Color(red: 0.14, green: 0.15, blue: 0.18) : Color(uiColor: .secondarySystemGroupedBackground),
-                border: accent.opacity(0.45),
-                fg: .primary,
-                glow: .clear
-            )
-        }
-        switch state {
-        case .reviewed:
-            return (
-                bg: mintGreen.opacity(colorScheme == .dark ? 0.16 : 0.12),
-                border: mintGreen.opacity(0.48),
-                fg: mintGreen,
-                glow: mintGreen.opacity(colorScheme == .dark ? 0.2 : 0.08)
-            )
-        case .learned:
-            return (
-                bg: accent.opacity(colorScheme == .dark ? 0.15 : 0.11),
-                border: accent.opacity(0.42),
-                fg: accent,
-                glow: accent.opacity(colorScheme == .dark ? 0.16 : 0.06)
-            )
-        case .unlearned:
-            return (
-                bg: cardSurface,
-                border: Color.primary.opacity(0.08),
-                fg: .secondary,
-                glow: .clear
-            )
+    private func subjectFullTitle(_ subject: Subject408) -> String {
+        switch subject {
+        case .CN: return "计算机网络"
+        case .OS: return "操作系统"
+        case .DS: return "数据结构"
+        case .CO: return "计算机组成原理"
+        case .GENERAL: return "408 综合"
         }
     }
 
-    private func statusDescription(_ prog: KnowledgeNodeProgress) -> String {
-        switch prog.state {
-        case .reviewed: return "✓ 已复习 \(max(1, prog.reviewCount)) 次"
-        case .learned: return "已学习 · 待复习"
-        case .unlearned: return "尚未学习"
-        }
-    }
-
-    private func resetCamera() {
-        panOffset = CGSize(width: 12, height: 12)
-        dragDelta = .zero
-        zoomScale = 0.88
-        pinchDelta = 1.0
+    private func shortChapterTitle(_ title: String) -> String {
+        title == "计算机网络体系结构" ? "体系结构" : title
     }
 }
 
-private struct MapCardTransitionSource: ViewModifier {
+private struct NotebookBranchCurve: Shape {
+    var start: CGPoint
+    var end: CGPoint
+
+    var animatableData: AnimatablePair<CGFloat, CGFloat> {
+        get { AnimatablePair(start.y, end.y) }
+        set { start.y = newValue.first; end.y = newValue.second }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        Path { path in
+            let midX = (start.x + end.x) / 2
+            path.move(to: start)
+            path.addCurve(
+                to: end,
+                control1: CGPoint(x: midX, y: start.y),
+                control2: CGPoint(x: midX, y: end.y)
+            )
+        }
+    }
+}
+
+private struct RowCardTransitionSource: ViewModifier {
+    let cardId: String?
     let namespace: Namespace.ID
     let reduceMotion: Bool
 
     @ViewBuilder
     func body(content: Content) -> some View {
-        if #available(iOS 18.0, *), !reduceMotion {
-            content.matchedTransitionSource(id: "map-card", in: namespace)
+        if #available(iOS 18.0, *), !reduceMotion, let cardId {
+            content.matchedTransitionSource(id: cardId, in: namespace)
         } else {
             content
         }

@@ -69,10 +69,15 @@ struct ReviewTabView: View {
     @State private var undoStack: [ReviewUndoAction] = []
     @State private var undoMessage: String?
     @State private var inspectingCard: LocalReviewCard?
+    @State private var qaCard: LocalReviewCard?
+    @State private var qaHistories: [String: [AppCoordinator.CardQaMessage]] = [:]
     @State private var isImmersiveReading = false
     @State private var safeAreaTop: CGFloat = 59
+    @State private var safeAreaBottom: CGFloat?
     @State private var swipeFeedback: ReviewSwipeFeedback = .none
+    @State private var swipeProgress = ReviewSwipeProgress()
     @Namespace private var headerPill
+    @Namespace private var qaTransition
 
     private struct DeckPartitions {
         let totalReviewCount: Int
@@ -145,6 +150,8 @@ struct ReviewTabView: View {
             )
             .frame(height: safeAreaTop + (isImmersiveReading ? 12 : 24))
             .ignoresSafeArea(edges: .top)
+            .opacity(swipeFeedback == .none ? 1 : 0)
+            .animation(.easeOut(duration: 0.18), value: swipeFeedback == .none)
             .allowsHitTesting(false)
 
             ZStack {
@@ -156,23 +163,47 @@ struct ReviewTabView: View {
                 }
             }
             .animation(MonolithMotion.pillSpring(reduceMotion: reduceMotion), value: swipeFeedback)
+
+            if segment == .pending, let activeCard = partitions.pending.first, let safeAreaBottom {
+                ReviewQaFloatingButton(
+                    namespace: qaTransition,
+                    safeAreaBottom: safeAreaBottom,
+                    swipeProgress: swipeProgress
+                ) {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    qaCard = activeCard
+                }
+            }
         }
-        .onGeometryChange(for: CGFloat.self) { proxy in
-            proxy.safeAreaInsets.top
-        } action: { newTop in
+        .onGeometryChange(for: EdgeInsets.self) { $0.safeAreaInsets } action: { insets in
+            let newTop = insets.top
             if newTop > 0, abs(safeAreaTop - newTop) > 0.5 {
                 safeAreaTop = newTop
             }
+            safeAreaBottom = insets.bottom
         }
         .animation(reduceMotion ? .easeInOut(duration: 0.15) : .spring(response: 0.32, dampingFraction: 0.88), value: isImmersiveReading)
         .onChange(of: segment) { _, newValue in
             if newValue != .pending {
                 isImmersiveReading = false
                 swipeFeedback = .none
+                swipeProgress.setDragOffset(0)
             }
         }
         .sheet(item: $inspectingCard) { card in
             ReviewReaderSheet(card: card)
+        }
+        .sheet(item: $qaCard) { card in
+            let messagesBinding = Binding<[AppCoordinator.CardQaMessage]>(
+                get: { qaHistories[card.id] ?? [] },
+                set: { qaHistories[card.id] = $0 }
+            )
+            if #available(iOS 18.0, *), !reduceMotion {
+                ReviewCardQaSheet(card: card, messages: messagesBinding)
+                    .navigationTransition(.zoom(sourceID: "review-qa-fab", in: qaTransition))
+            } else {
+                ReviewCardQaSheet(card: card, messages: messagesBinding)
+            }
         }
         .alert("撤销提示", isPresented: Binding(get: { undoMessage != nil }, set: { if !$0 { undoMessage = nil } })) {
             Button("好") { undoMessage = nil }
@@ -316,6 +347,7 @@ struct ReviewTabView: View {
                 frontCard: ReviewDeckDocument(partitions.pending[0]),
                 nextCard: partitions.pending.dropFirst().first.map(ReviewDeckDocument.init),
                 topInset: topInset,
+                swipeProgress: swipeProgress,
                 onScrollImmersionChanged: { immersive in
                     if isImmersiveReading != immersive {
                         isImmersiveReading = immersive
@@ -469,6 +501,391 @@ struct ReviewTabView: View {
     }
 }
 
+@Observable
+private final class ReviewSwipeProgress {
+    private(set) var fraction: CGFloat = 0
+
+    func setDragOffset(_ offset: CGFloat) {
+        let nextFraction = min(abs(offset) / 48, 1)
+        if fraction != nextFraction {
+            fraction = nextFraction
+        }
+    }
+}
+
+private struct ReviewQaFloatingButton: View {
+    let namespace: Namespace.ID
+    let safeAreaBottom: CGFloat
+    let swipeProgress: ReviewSwipeProgress
+    let action: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var placement: ReviewTabBarPlacement?
+    @State private var placementOpacity = 1.0
+
+    private let diameter: CGFloat = 52
+    private let trailingInset: CGFloat = 18
+
+    var body: some View {
+        let progress = swipeProgress.fraction
+        VStack {
+            Spacer(minLength: 0)
+            HStack {
+                Spacer(minLength: 0)
+                Button(action: action) {
+                    Image(systemName: "questionmark")
+                        .font(.system(size: 20, weight: .semibold))
+                        .foregroundStyle(MonolithPalette.accent(for: colorScheme))
+                        .frame(width: diameter, height: diameter)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .monolithGlassCircle(interactive: true)
+                .modifier(QaFabTransitionSource(namespace: namespace, reduceMotion: reduceMotion))
+                .accessibilityLabel("针对当前卡片提问")
+                .opacity((1 - progress) * placementOpacity)
+                .scaleEffect(reduceMotion ? 1 : 1 - 0.18 * progress)
+                .allowsHitTesting(progress == 0 && placementOpacity > 0)
+                .accessibilityHidden(progress >= 1 || placementOpacity == 0)
+                .padding(.trailing, trailingInset)
+                .padding(.bottom, placement?.bottomInset ?? (safeAreaBottom + 12))
+            }
+        }
+        .background {
+            if #available(iOS 26.0, *), UIDevice.current.userInterfaceIdiom == .phone {
+                ReviewTabBarGeometry(
+                    buttonDiameter: diameter,
+                    trailingInset: trailingInset,
+                    onPlacementChanged: updatePlacement
+                )
+                .allowsHitTesting(false)
+            }
+        }
+        .ignoresSafeArea(.container, edges: .bottom)
+        .task(id: placement?.isInline) {
+            guard placementOpacity == 0 else { return }
+            await Task.yield()
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeInOut(duration: 0.15)) {
+                placementOpacity = 1
+            }
+        }
+    }
+
+    private func updatePlacement(_ newPlacement: ReviewTabBarPlacement?) {
+        guard placement != newPlacement else { return }
+        let changedRows = placement?.isInline != newPlacement?.isInline
+        // The expanded bar occupies the button's lower row, so clear it as soon as it reappears.
+        let glideDown = newPlacement?.isInline == true && changedRows && !reduceMotion
+        withAnimation(glideDown ? .easeOut(duration: 0.24) : nil) {
+            if reduceMotion && changedRows && placement != nil {
+                placementOpacity = 0
+            }
+            placement = newPlacement
+        }
+    }
+}
+
+private struct QaFabTransitionSource: ViewModifier {
+    let namespace: Namespace.ID
+    let reduceMotion: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *), !reduceMotion {
+            content.matchedTransitionSource(id: "review-qa-fab", in: namespace)
+        } else {
+            content
+        }
+    }
+}
+
+private struct ReviewCardQaSheet: View {
+    @Environment(AppCoordinator.self) private var coordinator
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.displayScale) private var displayScale
+
+    let card: LocalReviewCard
+    @Binding var messages: [AppCoordinator.CardQaMessage]
+
+    @State private var draft = ""
+    @State private var isLoading = false
+    @State private var errorMessage: String?
+    @FocusState private var isInputFocused: Bool
+
+    private let quickPrompts = [
+        "用一句话讲清核心原理",
+        "408 真题常考哪些坑？",
+        "举个具体例子帮我理解"
+    ]
+
+    var body: some View {
+        let accent = MonolithPalette.accent(for: colorScheme)
+        let canvas = colorScheme == .dark ? MonolithPalette.graphiteCanvas : Color(uiColor: .systemBackground)
+
+        NavigationStack {
+            VStack(spacing: 0) {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 16) {
+                            cardContextBanner
+
+                            if messages.isEmpty {
+                                quickPromptsSection(accent: accent)
+                            } else {
+                                ForEach(messages) { msg in
+                                    messageRow(msg, accent: accent)
+                                        .id(msg.id)
+                                }
+                            }
+
+                            if isLoading {
+                                HStack(spacing: 8) {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                    Text("DeepSeek 思考中…")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .padding(.top, 4)
+                                .id("qa-loading")
+                            }
+
+                            if let errorMessage {
+                                HStack(spacing: 10) {
+                                    Text(errorMessage)
+                                        .font(.caption)
+                                        .foregroundStyle(.red)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                                    if let lastUser = messages.last(where: { $0.role == "user" }) {
+                                        Button("重试") {
+                                            retryQuestion(lastUser.content)
+                                        }
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(accent)
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                                .padding(12)
+                                .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .id("qa-error")
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.top, 12)
+                        .padding(.bottom, 20)
+                    }
+                    .scrollDismissesKeyboard(.interactively)
+                    .onChange(of: messages.count) { _, _ in
+                        if let lastId = messages.last?.id {
+                            withAnimation(.easeOut(duration: 0.2)) {
+                                proxy.scrollTo(lastId, anchor: .bottom)
+                            }
+                        }
+                    }
+                    .onChange(of: isLoading) { _, loading in
+                        if loading {
+                            withAnimation(.easeOut(duration: 0.2)) {
+                                proxy.scrollTo("qa-loading", anchor: .bottom)
+                            }
+                        }
+                    }
+                }
+
+                Divider().opacity(0.35)
+
+                composerBar(accent: accent)
+            }
+            .background(canvas.ignoresSafeArea())
+            .navigationTitle("卡片答疑")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    if !messages.isEmpty && !isLoading {
+                        Button("清空") {
+                            messages.removeAll()
+                            errorMessage = nil
+                        }
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 13, weight: .semibold))
+                    }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+
+    private var cardContextBanner: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(card.subject.displayNameZh)
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(.tertiary)
+            Text(card.title)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(2)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.bottom, 4)
+    }
+
+    private func quickPromptsSection(accent: Color) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("可以直接问当前卡片的任何细节")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            ForEach(quickPrompts, id: \.self) { prompt in
+                Button {
+                    send(question: prompt)
+                } label: {
+                    HStack {
+                        Text(prompt)
+                            .font(.subheadline)
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        Image(systemName: "arrow.up.right")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(accent)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+                    .background(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(colorScheme == .dark ? MonolithPalette.graphiteCard : Color(uiColor: .secondarySystemGroupedBackground))
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.top, 4)
+    }
+
+    @ViewBuilder
+    private func messageRow(_ msg: AppCoordinator.CardQaMessage, accent: Color) -> some View {
+        if msg.role == "user" {
+            HStack {
+                Spacer(minLength: 44)
+                Text(msg.content)
+                    .font(.subheadline)
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 13)
+                    .padding(.vertical, 9)
+                    .background(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .fill(accent.opacity(colorScheme == .dark ? 0.22 : 0.16))
+                    )
+                    .textSelection(.enabled)
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(LocalizedStringKey(msg.content))
+                    .font(.subheadline)
+                    .lineSpacing(4)
+                    .foregroundStyle(.primary)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+
+    private func composerBar(accent: Color) -> some View {
+        let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let canSend = !trimmed.isEmpty && !isLoading
+
+        return HStack(alignment: .bottom, spacing: 8) {
+            TextField("针对这张卡片提问…", text: $draft, axis: .vertical)
+                .font(.subheadline)
+                .lineLimit(1...4)
+                .focused($isInputFocused)
+                .submitLabel(.send)
+                .onSubmit {
+                    if canSend { send(question: trimmed) }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .fill(colorScheme == .dark ? MonolithPalette.graphiteCard : Color(uiColor: .secondarySystemGroupedBackground))
+                )
+
+            Button {
+                if canSend { send(question: trimmed) }
+            } label: {
+                Image(systemName: "arrow.up")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(canSend ? (colorScheme == .dark ? MonolithPalette.graphiteCanvas : .white) : .secondary)
+                    .frame(width: 36, height: 36)
+                    .background(
+                        Circle().fill(canSend ? accent : Color.primary.opacity(0.08))
+                    )
+            }
+            .buttonStyle(.plain)
+            .disabled(!canSend)
+            .accessibilityLabel("发送提问")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+    }
+
+    private func send(question: String) {
+        let cleaned = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty, !isLoading else { return }
+        let priorHistory = messages
+        messages.append(.init(role: "user", content: cleaned))
+        draft = ""
+        errorMessage = nil
+        isLoading = true
+
+        let cardId = card.id
+        let cardTitle = card.title
+        let subjectRaw = card.subjectRaw
+        let content = card.reviewHtml ?? card.rawNote ?? ""
+
+        Task {
+            do {
+                let answer = try await coordinator.askReviewCard(
+                    cardId: cardId,
+                    title: cardTitle,
+                    subjectRaw: subjectRaw,
+                    content: content,
+                    question: cleaned,
+                    history: priorHistory
+                )
+                await MainActor.run {
+                    messages.append(.init(role: "assistant", content: answer))
+                    isLoading = false
+                }
+            } catch {
+                await MainActor.run {
+                    errorMessage = error.localizedDescription
+                    isLoading = false
+                }
+            }
+        }
+    }
+
+    private func retryQuestion(_ question: String) {
+        guard !isLoading else { return }
+        if messages.last?.role == "user" {
+            messages.removeLast()
+        }
+        send(question: question)
+    }
+}
+
 private struct ReviewPillGeometry: ViewModifier {
     let namespace: Namespace.ID
     let reduceMotion: Bool
@@ -487,6 +904,7 @@ private struct SwipeableReviewDeckCard: View {
     let frontCard: ReviewDeckDocument
     let nextCard: ReviewDeckDocument?
     let topInset: CGFloat
+    let swipeProgress: ReviewSwipeProgress
     let onScrollImmersionChanged: (Bool) -> Void
     let onSwipeFeedbackChanged: (ReviewSwipeFeedback) -> Void
     let onCommitSwipe: (String, Bool) -> Bool
@@ -498,14 +916,19 @@ private struct SwipeableReviewDeckCard: View {
     @GestureState private var isGestureActive = false
     @State private var activeSlot: Int = 0
     @State private var dragOffsetX: CGFloat = 0
-    @State private var latchX: CGFloat = 0
-    @State private var isSwipingHorizontally = false
+    @State private var dragDirection: DragDirection = .undecided
     @State private var isDismissingCard = false
     @State private var isFlyingOut = false
     @State private var dismissal: Dismissal?
     @State private var slotLoads: [Int: SlotLoad] = [:]
     @State private var feedback: ReviewSwipeFeedback = .none
     @State private var didFireThresholdHaptic = false
+
+    private enum DragDirection {
+        case undecided
+        case scrolling
+        case horizontal(latchX: CGFloat)
+    }
 
     private struct SlotLoad: Equatable {
         let key: String
@@ -522,7 +945,10 @@ private struct SwipeableReviewDeckCard: View {
 
     private let commitThreshold: CGFloat = 92
 
-    private var activeSwipe: Bool { isSwipingHorizontally || isDismissingCard }
+    private var activeSwipe: Bool {
+        if case .horizontal = dragDirection { return true }
+        return isDismissingCard
+    }
 
     private var frontKey: String {
         ReviewHtmlWebView.loadKey(documentId: frontCard.documentId, colorScheme: colorScheme)
@@ -573,9 +999,8 @@ private struct SwipeableReviewDeckCard: View {
             }
         }
         .onChange(of: isGestureActive) { _, active in
-            if !active, isSwipingHorizontally, !isDismissingCard {
-                snapBack()
-            }
+            // GestureState also resets when WebKit or the system cancels the drag.
+            if !active { finishUncommittedDrag() }
         }
         .onChange(of: frontCard.id) {
             if activeSwipe {
@@ -606,13 +1031,16 @@ private struct SwipeableReviewDeckCard: View {
         let card = isActive ? frontCard : nextCard
         let rounded = isActive && activeSwipe && !reduceMotion
         let progress = min(1, abs(dragOffsetX) / max(commitThreshold, screenWidth * 0.7))
+        let liftProgress = min(1, abs(dragOffsetX) / 48)
+        let cardVerticalLift = topInset * 0.42
         let standbyReady = standbyLoadState == .ready
         let standbyIsVisible = activeSwipe && nextCard != nil && standbyReady
         let slotReady = isSlotReady(slot, documentId: card?.documentId)
         let surfaceColor = colorScheme == .dark
             ? MonolithPalette.graphiteCanvas
             : Color(red: 0.965, green: 0.969, blue: 0.976)
-        let scale = isActive ? 1 - 0.03 * progress : 0.94 + 0.06 * progress
+        let scale = isActive ? 1 - 0.09 * liftProgress : 0.91 + 0.09 * progress
+        let offsetY = isActive ? cardVerticalLift * liftProgress : cardVerticalLift * (1 - progress)
         let opacity = isActive
             ? (reduceMotion && isFlyingOut ? 0.0 : 1.0)
             : (standbyIsVisible ? (reduceMotion ? 1.0 : 0.38 + 0.62 * progress) : 0.0)
@@ -659,8 +1087,8 @@ private struct SwipeableReviewDeckCard: View {
             }
         }
         .scaleEffect(reduceMotion ? 1 : scale)
-        .rotationEffect(.degrees(isActive && !reduceMotion ? 6 * Double(min(max(dragOffsetX / 170, -1), 1)) : 0))
-        .offset(x: isActive && !reduceMotion ? dragOffsetX : 0)
+        .rotationEffect(.degrees(isActive && !reduceMotion ? 5.5 * Double(min(max(dragOffsetX / 170, -1), 1)) : 0))
+        .offset(x: isActive && !reduceMotion ? dragOffsetX : 0, y: reduceMotion ? 0 : offsetY)
         .opacity(opacity)
         .animation(.easeOut(duration: 0.12), value: standbyReady)
         .zIndex(isActive ? 10 : 5)
@@ -677,12 +1105,12 @@ private struct SwipeableReviewDeckCard: View {
                 guard !isDismissingCard else { return }
                 let dx = value.translation.width
                 let dy = value.translation.height
-                if !isSwipingHorizontally {
-                    guard abs(dx) > 10, abs(dx) > abs(dy) * 1.15 else { return }
-                    latchX = dx
-                    isSwipingHorizontally = true
+                if case .undecided = dragDirection {
+                    // Once a gesture starts as a scroll, leave it with WebKit for the entire touch.
+                    dragDirection = abs(dx) > abs(dy) * 1.45 ? .horizontal(latchX: dx) : .scrolling
                 }
-                dragOffsetX = dx - latchX
+                guard case let .horizontal(latchX) = dragDirection else { return }
+                setDragOffset(dx - latchX)
                 let direction = dragOffsetX == 0 ? latchX : dragOffsetX
                 if direction > 0 {
                     updateFeedback(.reviewing(armed: dragOffsetX >= commitThreshold))
@@ -691,7 +1119,11 @@ private struct SwipeableReviewDeckCard: View {
                 }
             }
             .onEnded { value in
-                guard isSwipingHorizontally, !isDismissingCard else { return }
+                guard !isDismissingCard else { return }
+                guard case let .horizontal(latchX) = dragDirection else {
+                    finishUncommittedDrag()
+                    return
+                }
                 let dir: CGFloat = dragOffsetX >= 0 ? 1 : -1
                 let v = value.velocity.width * dir // >0 means moving toward commit, <0 means flicking back to cancel
                 let p = (value.predictedEndTranslation.width - latchX) * dir
@@ -707,6 +1139,20 @@ private struct SwipeableReviewDeckCard: View {
                     snapBack()
                 }
             }
+    }
+
+    private func finishUncommittedDrag() {
+        guard !isDismissingCard else { return }
+        if case .horizontal = dragDirection {
+            snapBack()
+        } else {
+            dragDirection = .undecided
+        }
+    }
+
+    private func setDragOffset(_ offset: CGFloat) {
+        dragOffsetX = offset
+        swipeProgress.setDragOffset(offset)
     }
 
     private func updateFeedback(_ newFeedback: ReviewSwipeFeedback) {
@@ -743,7 +1189,7 @@ private struct SwipeableReviewDeckCard: View {
         let animation: Animation = reduceMotion ? .easeInOut(duration: 0.15) : .easeOut(duration: swipe.duration)
         withAnimation(animation, completionCriteria: .removed) {
             isFlyingOut = true
-            dragOffsetX = swipe.targetX
+            setDragOffset(swipe.targetX)
         } completion: {
             guard dismissal?.id == swipe.id else { return }
             guard swipe.isReviewed || nextCard != nil else {
@@ -781,9 +1227,8 @@ private struct SwipeableReviewDeckCard: View {
 
     private func resetSwipe(keepFeedback: Bool) {
         dismissal = nil
-        dragOffsetX = 0
-        latchX = 0
-        isSwipingHorizontally = false
+        setDragOffset(0)
+        dragDirection = .undecided
         isDismissingCard = false
         isFlyingOut = false
         didFireThresholdHaptic = false
