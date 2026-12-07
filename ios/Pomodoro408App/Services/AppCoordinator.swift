@@ -791,4 +791,91 @@ final class AppCoordinator {
         let reply = try JSONDecoder().decode(CardQaAskReply.self, from: data)
         return reply.answer
     }
+
+    private struct CardQaStreamDelta: Decodable {
+        let delta: String?
+        let message: String?
+    }
+
+    func streamAskReviewCard(
+        cardId: String,
+        title: String,
+        subjectRaw: String,
+        content: String,
+        question: String,
+        history: [CardQaMessage],
+        onDelta: @escaping @MainActor (String) -> Void
+    ) async throws {
+        let normalizedBase = Self.normalizeServerURL(serverBaseURLString)
+        let token = KeychainTokenStore.loadToken().trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalizedBase.isEmpty, !token.isEmpty else {
+            throw CardQaError.notConfigured
+        }
+        guard let encodedId = cardId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
+              let url = URL(string: "\(normalizedBase)/api/v1/review-cards/\(encodedId)/ask/stream") else {
+            throw CardQaError.invalidServerURL
+        }
+
+        let payload = CardQaAskPayload(
+            question: question,
+            history: history.suffix(10).map { .init(role: $0.role, content: $0.content) },
+            fallbackTitle: title,
+            fallbackSubject: subjectRaw,
+            fallbackContent: content
+        )
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 90
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        request.httpBody = try JSONEncoder().encode(payload)
+
+        let bytes: URLSession.AsyncBytes
+        let response: URLResponse
+        do {
+            (bytes, response) = try await URLSession.shared.bytes(for: request)
+        } catch {
+            throw CardQaError.network("网络请求失败：\(error.localizedDescription)")
+        }
+
+        guard let http = response as? HTTPURLResponse else {
+            throw CardQaError.network("服务端响应异常")
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            var errorBody = Data()
+            for try await byte in bytes {
+                errorBody.append(byte)
+                if errorBody.count > 4096 { break }
+            }
+            if let err = try? JSONDecoder().decode(CardQaErrorReply.self, from: errorBody),
+               let msg = err.message, !msg.isEmpty {
+                throw CardQaError.serverMessage(msg)
+            }
+            throw CardQaError.serverMessage("服务端返回错误（HTTP \(http.statusCode)）")
+        }
+
+        var currentEvent = ""
+        let decoder = JSONDecoder()
+        for try await line in bytes.lines {
+            try Task.checkCancellation()
+            if line.hasPrefix("event:") {
+                currentEvent = line.dropFirst(6).trimmingCharacters(in: .whitespaces)
+            } else if line.hasPrefix("data:") {
+                let jsonStr = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+                guard !jsonStr.isEmpty, let jsonData = jsonStr.data(using: .utf8) else { continue }
+                if currentEvent == "done" {
+                    break
+                } else if currentEvent == "error" {
+                    let msg = (try? decoder.decode(CardQaStreamDelta.self, from: jsonData))?.message
+                        ?? "流式生成失败，请稍后重试"
+                    throw CardQaError.serverMessage(msg)
+                } else if let chunk = (try? decoder.decode(CardQaStreamDelta.self, from: jsonData))?.delta,
+                          !chunk.isEmpty {
+                    await onDelta(chunk)
+                }
+            }
+        }
+    }
 }

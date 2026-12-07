@@ -7,9 +7,13 @@ import com.pomodoro408.service.DeepSeekClient.ChatMessage;
 import com.pomodoro408.service.DeepSeekClient.ChatResult;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.regex.Pattern;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 @Service
 public class CardQaService {
@@ -45,6 +49,59 @@ public class CardQaService {
     public record AskResponse(String answer, String model) {}
 
     public AskResponse ask(String cardId, AskRequest request) {
+        List<ChatMessage> messages = prepareMessages(cardId, request);
+        ChatResult result = deepSeek.complete(messages);
+        return new AskResponse(result.answer(), result.model());
+    }
+
+    public SseEmitter askStream(String cardId, AskRequest request) {
+        List<ChatMessage> messages = prepareMessages(cardId, request);
+        SseEmitter emitter = new SseEmitter(90_000L);
+        CompletableFuture.runAsync(() -> {
+            try {
+                deepSeek.stream(messages, delta -> {
+                    try {
+                        emitter.send(SseEmitter.event()
+                                .name("delta")
+                                .data(Map.of("delta", delta), MediaType.APPLICATION_JSON));
+                    } catch (Exception sendErr) {
+                        throw new StreamAbortedException(sendErr);
+                    }
+                });
+                emitter.send(SseEmitter.event()
+                        .name("done")
+                        .data(Map.of("done", true), MediaType.APPLICATION_JSON));
+                emitter.complete();
+            } catch (StreamAbortedException ignored) {
+                emitter.complete();
+            } catch (ApiException apiEx) {
+                sendStreamError(emitter, apiEx.getMessage());
+            } catch (Exception ex) {
+                sendStreamError(emitter, "流式生成失败，请稍后重试");
+            }
+        });
+        return emitter;
+    }
+
+    private void sendStreamError(SseEmitter emitter, String message) {
+        try {
+            emitter.send(SseEmitter.event()
+                    .name("error")
+                    .data(Map.of("message", message == null ? "请求失败" : message), MediaType.APPLICATION_JSON));
+        } catch (Exception ignored) {
+            // Client already disconnected.
+        } finally {
+            emitter.complete();
+        }
+    }
+
+    private static final class StreamAbortedException extends RuntimeException {
+        StreamAbortedException(Throwable cause) {
+            super(cause);
+        }
+    }
+
+    private List<ChatMessage> prepareMessages(String cardId, AskRequest request) {
         if (request == null || request.question() == null || request.question().isBlank()) {
             throw new ApiException(HttpStatus.BAD_REQUEST, ErrorCode.VALIDATION_ERROR, "提问内容不能为空");
         }
@@ -80,9 +137,7 @@ public class CardQaService {
             }
         }
         messages.add(new ChatMessage("user", question));
-
-        ChatResult result = deepSeek.complete(messages);
-        return new AskResponse(result.answer(), result.model());
+        return messages;
     }
 
     private CardContext resolveContext(String cardId, AskRequest request) {

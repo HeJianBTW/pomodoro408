@@ -2,7 +2,9 @@ package com.pomodoro408;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -124,9 +126,31 @@ class T12CardQaTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
+    void askStreamEmitsSseDeltasAndDoneEvent() throws Exception {
+        String cardId = UUID.randomUUID().toString();
+        doAnswer(invocation -> {
+            java.util.function.Consumer<String> onDelta = invocation.getArgument(1);
+            onDelta.accept("**慢开始**");
+            onDelta.accept("每经过一个 RTT 翻倍。");
+            return null;
+        }).when(deepSeekClient).stream(anyList(), any());
+
+        HttpResponse<String> res = post("/api/v1/review-cards/" + cardId + "/ask/stream", Map.of(
+                "question", "什么是慢开始？",
+                "fallbackTitle", "TCP 拥塞控制",
+                "fallbackSubject", "CN",
+                "fallbackContent", "<p>cwnd 指数增长</p>"
+        ));
+        assertThat(res.statusCode()).isEqualTo(200);
+        assertThat(res.headers().firstValue("content-type").orElse("")).contains("text/event-stream");
+        assertThat(res.body()).contains("event:delta").contains("**慢开始**").contains("每经过一个 RTT 翻倍。").contains("event:done");
+    }
+
+    @Test
     void httpClientRejectsWhenApiKeyNotConfigured() {
         AppProperties props = new AppProperties();
-        HttpDeepSeekClient client = new HttpDeepSeekClient(props);
+        HttpDeepSeekClient client = new HttpDeepSeekClient(props, objectMapper);
         assertThatThrownBy(() -> client.complete(List.of(new ChatMessage("user", "hi"))))
                 .isInstanceOf(ApiException.class)
                 .satisfies(ex -> assertThat(((ApiException) ex).getCode()).isEqualTo(ErrorCode.AI_NOT_CONFIGURED));

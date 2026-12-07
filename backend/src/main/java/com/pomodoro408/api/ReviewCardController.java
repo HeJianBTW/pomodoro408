@@ -4,9 +4,12 @@ import com.pomodoro408.domain.*;
 import com.pomodoro408.service.CardQaService;
 import com.pomodoro408.service.ReviewCardService;
 import com.pomodoro408.service.ReviewCardService.*;
+import jakarta.servlet.http.HttpServletResponse;
 import java.util.List;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 @RestController
 @RequestMapping("/api/v1/review-cards")
@@ -54,6 +57,16 @@ public class ReviewCardController {
             @PathVariable String id,
             @RequestBody CardQaService.AskRequest request) {
         return cardQa.ask(id, request);
+    }
+
+    @PostMapping(value = "/{id}/ask/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public SseEmitter askStream(
+            @PathVariable String id,
+            @RequestBody CardQaService.AskRequest request,
+            HttpServletResponse response) {
+        response.setHeader("Cache-Control", "no-cache");
+        response.setHeader("X-Accel-Buffering", "no");
+        return cardQa.askStream(id, request);
     }
 
     @DeleteMapping("/{id}")

@@ -231,6 +231,8 @@ struct ReviewTabView: View {
                 Text(swipeFeedbackTitle)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(swipeFeedback.isArmed ? tint : Color.secondary)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                     .contentTransition(.opacity)
                     .padding(.horizontal, 15)
                     .padding(.vertical, 9)
@@ -304,8 +306,10 @@ struct ReviewTabView: View {
             }
         } label: {
             Text(title)
-                .font(.caption.weight(.semibold))
+                .font(.caption.weight(.semibold).monospacedDigit())
                 .foregroundStyle(isSelected ? accent : .secondary)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
                 .padding(.horizontal, 11)
                 .padding(.vertical, 6)
                 .background {
@@ -576,9 +580,13 @@ private struct ReviewQaFloatingButton: View {
     private func updatePlacement(_ newPlacement: ReviewTabBarPlacement?) {
         guard placement != newPlacement else { return }
         let changedRows = placement?.isInline != newPlacement?.isInline
-        // The expanded bar occupies the button's lower row, so clear it as soon as it reappears.
-        let glideDown = newPlacement?.isInline == true && changedRows && !reduceMotion
-        withAnimation(glideDown ? .easeOut(duration: 0.24) : nil) {
+        let animate = changedRows && !reduceMotion
+        let anim: Animation? = animate
+            ? (newPlacement?.isInline == true
+                ? .spring(response: 0.18, dampingFraction: 0.88)
+                : .spring(response: 0.16, dampingFraction: 0.92))
+            : nil
+        withAnimation(anim) {
             if reduceMotion && changedRows && placement != nil {
                 placementOpacity = 0
             }
@@ -613,6 +621,7 @@ private struct ReviewCardQaSheet: View {
     @State private var draft = ""
     @State private var isLoading = false
     @State private var errorMessage: String?
+    @State private var activeStreamTask: Task<Void, Never>?
     @FocusState private var isInputFocused: Bool
 
     private let quickPrompts = [
@@ -641,7 +650,7 @@ private struct ReviewCardQaSheet: View {
                                 }
                             }
 
-                            if isLoading {
+                            if isLoading && (messages.last?.role != "assistant" || messages.last?.content.isEmpty == true) {
                                 HStack(spacing: 8) {
                                     ProgressView()
                                         .controlSize(.small)
@@ -679,6 +688,11 @@ private struct ReviewCardQaSheet: View {
                         .padding(.bottom, 20)
                     }
                     .scrollDismissesKeyboard(.interactively)
+                    .onChange(of: messages.last?.content) { _, _ in
+                        if let lastId = messages.last?.id {
+                            proxy.scrollTo(lastId, anchor: .bottom)
+                        }
+                    }
                     .onChange(of: messages.count) { _, _ in
                         if let lastId = messages.last?.id {
                             withAnimation(.easeOut(duration: 0.2)) {
@@ -725,6 +739,10 @@ private struct ReviewCardQaSheet: View {
         }
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
+        .onDisappear {
+            activeStreamTask?.cancel()
+            activeStreamTask = nil
+        }
     }
 
     private var cardContextBanner: some View {
@@ -789,15 +807,9 @@ private struct ReviewCardQaSheet: View {
                     )
                     .textSelection(.enabled)
             }
-        } else {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(LocalizedStringKey(msg.content))
-                    .font(.subheadline)
-                    .lineSpacing(4)
-                    .foregroundStyle(.primary)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
+        } else if !msg.content.isEmpty {
+            QaMarkdownView(markdown: msg.content)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
@@ -843,8 +855,10 @@ private struct ReviewCardQaSheet: View {
     private func send(question: String) {
         let cleaned = question.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty, !isLoading else { return }
-        let priorHistory = messages
+        let priorHistory = messages.filter { !$0.content.isEmpty }
         messages.append(.init(role: "user", content: cleaned))
+        let assistantId = UUID()
+        messages.append(.init(id: assistantId, role: "assistant", content: ""))
         draft = ""
         errorMessage = nil
         isLoading = true
@@ -854,24 +868,51 @@ private struct ReviewCardQaSheet: View {
         let subjectRaw = card.subjectRaw
         let content = card.reviewHtml ?? card.rawNote ?? ""
 
-        Task {
+        activeStreamTask?.cancel()
+        activeStreamTask = Task {
             do {
-                let answer = try await coordinator.askReviewCard(
+                try await coordinator.streamAskReviewCard(
                     cardId: cardId,
                     title: cardTitle,
                     subjectRaw: subjectRaw,
                     content: content,
                     question: cleaned,
                     history: priorHistory
-                )
+                ) { delta in
+                    if let idx = messages.firstIndex(where: { $0.id == assistantId }) {
+                        messages[idx] = .init(
+                            id: assistantId,
+                            role: "assistant",
+                            content: messages[idx].content + delta
+                        )
+                    }
+                }
                 await MainActor.run {
-                    messages.append(.init(role: "assistant", content: answer))
+                    if let idx = messages.firstIndex(where: { $0.id == assistantId }),
+                       messages[idx].content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        messages.remove(at: idx)
+                    }
                     isLoading = false
+                    activeStreamTask = nil
+                }
+            } catch is CancellationError {
+                await MainActor.run {
+                    if let idx = messages.firstIndex(where: { $0.id == assistantId }),
+                       messages[idx].content.isEmpty {
+                        messages.remove(at: idx)
+                    }
+                    isLoading = false
+                    activeStreamTask = nil
                 }
             } catch {
                 await MainActor.run {
+                    if let idx = messages.firstIndex(where: { $0.id == assistantId }),
+                       messages[idx].content.isEmpty {
+                        messages.remove(at: idx)
+                    }
                     errorMessage = error.localizedDescription
                     isLoading = false
+                    activeStreamTask = nil
                 }
             }
         }
@@ -879,10 +920,188 @@ private struct ReviewCardQaSheet: View {
 
     private func retryQuestion(_ question: String) {
         guard !isLoading else { return }
+        if messages.last?.role == "assistant" && messages.last?.content.isEmpty == true {
+            messages.removeLast()
+        }
         if messages.last?.role == "user" {
             messages.removeLast()
         }
         send(question: question)
+    }
+}
+
+private struct QaMarkdownView: View {
+    @Environment(\.colorScheme) private var colorScheme
+    let markdown: String
+
+    private enum Block {
+        case heading(level: Int, text: String)
+        case paragraph(String)
+        case bullet(String)
+        case ordered(number: String, text: String)
+        case quote(String)
+        case code(String)
+        case rule
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(Array(parseBlocks().enumerated()), id: \.offset) { _, block in
+                blockView(block)
+            }
+        }
+        .textSelection(.enabled)
+    }
+
+    @ViewBuilder
+    private func blockView(_ block: Block) -> some View {
+        switch block {
+        case let .heading(level, text):
+            inlineText(text)
+                .font(level <= 2 ? .subheadline.weight(.bold) : .subheadline.weight(.semibold))
+                .foregroundStyle(.primary)
+                .padding(.top, 4)
+
+        case let .paragraph(text):
+            inlineText(text)
+                .font(.subheadline)
+                .lineSpacing(4)
+                .foregroundStyle(.primary)
+
+        case let .bullet(text):
+            HStack(alignment: .firstTextBaseline, spacing: 7) {
+                Text("•")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(MonolithPalette.accent(for: colorScheme))
+                inlineText(text)
+                    .font(.subheadline)
+                    .lineSpacing(4)
+                    .foregroundStyle(.primary)
+            }
+
+        case let .ordered(number, text):
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(number)
+                    .font(.subheadline.weight(.medium).monospacedDigit())
+                    .foregroundStyle(MonolithPalette.accent(for: colorScheme))
+                inlineText(text)
+                    .font(.subheadline)
+                    .lineSpacing(4)
+                    .foregroundStyle(.primary)
+            }
+
+        case let .quote(text):
+            HStack(alignment: .top, spacing: 10) {
+                RoundedRectangle(cornerRadius: 1.5)
+                    .fill(MonolithPalette.accent(for: colorScheme).opacity(0.65))
+                    .frame(width: 2.5)
+                inlineText(text)
+                    .font(.subheadline)
+                    .lineSpacing(4)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.vertical, 2)
+
+        case let .code(code):
+            ScrollView(.horizontal, showsIndicators: false) {
+                Text(code)
+                    .font(.system(.caption, design: .monospaced))
+                    .foregroundStyle(.primary)
+                    .padding(10)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(colorScheme == .dark ? MonolithPalette.graphiteCard : Color(uiColor: .secondarySystemGroupedBackground))
+            )
+
+        case .rule:
+            Divider().opacity(0.35).padding(.vertical, 2)
+        }
+    }
+
+    private func inlineText(_ raw: String) -> Text {
+        let options = AttributedString.MarkdownParsingOptions(
+            interpretedSyntax: .inlineOnlyPreservingWhitespace,
+            failurePolicy: .returnPartiallyParsedIfPossible
+        )
+        if let attr = try? AttributedString(markdown: raw, options: options) {
+            return Text(attr)
+        }
+        return Text(raw)
+    }
+
+    private func parseBlocks() -> [Block] {
+        let lines = markdown.replacingOccurrences(of: "\r\n", with: "\n").split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        var blocks: [Block] = []
+        var inCode = false
+        var codeLines: [String] = []
+        var paragraphLines: [String] = []
+
+        func flushParagraph() {
+            if !paragraphLines.isEmpty {
+                blocks.append(.paragraph(paragraphLines.joined(separator: "\n")))
+                paragraphLines.removeAll()
+            }
+        }
+
+        for line in lines {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("```") {
+                flushParagraph()
+                if inCode {
+                    blocks.append(.code(codeLines.joined(separator: "\n")))
+                    codeLines.removeAll()
+                    inCode = false
+                } else {
+                    inCode = true
+                }
+                continue
+            }
+            if inCode {
+                codeLines.append(line)
+                continue
+            }
+            if trimmed.isEmpty {
+                flushParagraph()
+                continue
+            }
+            if trimmed == "---" || trimmed == "***" || trimmed == "___" {
+                flushParagraph()
+                blocks.append(.rule)
+                continue
+            }
+            if let range = trimmed.range(of: #"^#{1,4}\s+"#, options: .regularExpression) {
+                flushParagraph()
+                let hashes = trimmed[..<range.upperBound].filter { $0 == "#" }.count
+                let content = String(trimmed[range.upperBound...])
+                blocks.append(.heading(level: hashes, text: content))
+                continue
+            }
+            if trimmed.hasPrefix("> ") || trimmed == ">" {
+                flushParagraph()
+                blocks.append(.quote(String(trimmed.dropFirst(trimmed.hasPrefix("> ") ? 2 : 1))))
+                continue
+            }
+            if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") || trimmed.hasPrefix("• ") {
+                flushParagraph()
+                blocks.append(.bullet(String(trimmed.dropFirst(2))))
+                continue
+            }
+            if let range = trimmed.range(of: #"^\d+\.\s+"#, options: .regularExpression) {
+                flushParagraph()
+                let prefix = String(trimmed[..<range.upperBound]).trimmingCharacters(in: .whitespaces)
+                let content = String(trimmed[range.upperBound...])
+                blocks.append(.ordered(number: prefix, text: content))
+                continue
+            }
+            paragraphLines.append(line)
+        }
+        if inCode && !codeLines.isEmpty {
+            blocks.append(.code(codeLines.joined(separator: "\n")))
+        }
+        flushParagraph()
+        return blocks
     }
 }
 
@@ -1032,15 +1251,13 @@ private struct SwipeableReviewDeckCard: View {
         let rounded = isActive && activeSwipe && !reduceMotion
         let progress = min(1, abs(dragOffsetX) / max(commitThreshold, screenWidth * 0.7))
         let liftProgress = min(1, abs(dragOffsetX) / 48)
-        let cardVerticalLift = topInset * 0.42
         let standbyReady = standbyLoadState == .ready
         let standbyIsVisible = activeSwipe && nextCard != nil && standbyReady
         let slotReady = isSlotReady(slot, documentId: card?.documentId)
         let surfaceColor = colorScheme == .dark
             ? MonolithPalette.graphiteCanvas
             : Color(red: 0.965, green: 0.969, blue: 0.976)
-        let scale = isActive ? 1 - 0.09 * liftProgress : 0.91 + 0.09 * progress
-        let offsetY = isActive ? cardVerticalLift * liftProgress : cardVerticalLift * (1 - progress)
+        let scale = isActive ? 1 - 0.055 * liftProgress : 0.945 + 0.055 * progress
         let opacity = isActive
             ? (reduceMotion && isFlyingOut ? 0.0 : 1.0)
             : (standbyIsVisible ? (reduceMotion ? 1.0 : 0.38 + 0.62 * progress) : 0.0)
@@ -1088,7 +1305,7 @@ private struct SwipeableReviewDeckCard: View {
         }
         .scaleEffect(reduceMotion ? 1 : scale)
         .rotationEffect(.degrees(isActive && !reduceMotion ? 5.5 * Double(min(max(dragOffsetX / 170, -1), 1)) : 0))
-        .offset(x: isActive && !reduceMotion ? dragOffsetX : 0, y: reduceMotion ? 0 : offsetY)
+        .offset(x: isActive && !reduceMotion ? dragOffsetX : 0)
         .opacity(opacity)
         .animation(.easeOut(duration: 0.12), value: standbyReady)
         .zIndex(isActive ? 10 : 5)

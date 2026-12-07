@@ -441,11 +441,13 @@ struct ReviewTabBarGeometry: UIViewRepresentable {
             let barFrame = tabBar.convert(tabBar.bounds, to: window)
             guard barFrame.maxY >= window.bounds.maxY - window.safeAreaInsets.bottom else { return nil }
 
-            // The pill and circle are both in the bar's view hierarchy. UIKit hides
-            // the inactive one. Ignore temporary views outside its layout bounds.
+            // The pill and circle are both in the bar's view hierarchy. UIKit cross-fades
+            // them during minimization; read the presentation opacity with a 0.25 threshold
+            // so we switch as soon as the collapse begins instead of waiting for alpha == 0.
             let visibleControl = tabBar.subviews.lazy
                 .filter { view in
-                    !view.isHidden && view.alpha > 0.01 && !view.frame.isEmpty
+                    let effectiveAlpha = view.layer.presentation()?.opacity ?? Float(view.alpha)
+                    return !view.isHidden && effectiveAlpha > 0.25 && !view.frame.isEmpty
                         && tabBar.bounds.insetBy(dx: -0.5, dy: -0.5).contains(view.frame)
                 }
                 .max { $0.frame.width < $1.frame.width }

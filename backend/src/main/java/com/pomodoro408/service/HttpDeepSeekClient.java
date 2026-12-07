@@ -1,12 +1,22 @@
 package com.pomodoro408.service;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.pomodoro408.api.ApiException;
 import com.pomodoro408.api.ErrorCode;
 import com.pomodoro408.config.AppProperties;
+import java.io.BufferedReader;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.net.URI;
 import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpHeaders;
@@ -22,21 +32,16 @@ public class HttpDeepSeekClient implements DeepSeekClient {
     private static final Logger log = LoggerFactory.getLogger(HttpDeepSeekClient.class);
 
     private final AppProperties properties;
+    private final ObjectMapper objectMapper;
 
-    public HttpDeepSeekClient(AppProperties properties) {
+    public HttpDeepSeekClient(AppProperties properties, ObjectMapper objectMapper) {
         this.properties = properties;
+        this.objectMapper = objectMapper;
     }
 
     @Override
     public ChatResult complete(List<ChatMessage> messages) {
-        AppProperties.DeepSeekProperties cfg = properties.getDeepseek();
-        String apiKey = cfg.getApiKey();
-        if (apiKey == null || apiKey.isBlank()) {
-            throw new ApiException(
-                    HttpStatus.SERVICE_UNAVAILABLE,
-                    ErrorCode.AI_NOT_CONFIGURED,
-                    "服务端尚未配置 DeepSeek API Key");
-        }
+        AppProperties.DeepSeekProperties cfg = requireConfigured();
 
         Duration timeout = Duration.ofSeconds(cfg.getTimeoutSeconds());
         HttpClient httpClient = HttpClient.newBuilder()
@@ -48,18 +53,11 @@ public class HttpDeepSeekClient implements DeepSeekClient {
         RestClient client = RestClient.builder()
                 .baseUrl(cfg.getBaseUrl())
                 .requestFactory(factory)
-                .defaultHeader(HttpHeaders.AUTHORIZATION, "Bearer " + apiKey)
+                .defaultHeader(HttpHeaders.AUTHORIZATION, "Bearer " + cfg.getApiKey())
                 .defaultHeader(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
                 .build();
 
-        Map<String, Object> payload = Map.of(
-                "model", cfg.getModel(),
-                "messages", messages.stream()
-                        .map(m -> Map.of("role", m.role(), "content", m.content()))
-                        .toList(),
-                "temperature", 0.4,
-                "max_tokens", 1200,
-                "stream", false);
+        Map<String, Object> payload = buildPayload(cfg.getModel(), messages, false);
 
         try {
             DeepSeekApiResponse response = client.post()
@@ -87,14 +85,7 @@ public class HttpDeepSeekClient implements DeepSeekClient {
         } catch (ApiException e) {
             throw e;
         } catch (RestClientResponseException e) {
-            log.warn("DeepSeek API error status={}", e.getStatusCode().value());
-            String hint = switch (e.getStatusCode().value()) {
-                case 401 -> "DeepSeek API Key 无效或已过期";
-                case 402 -> "DeepSeek 账户余额不足";
-                case 429 -> "DeepSeek 请求过于频繁，请稍后再试";
-                default -> "DeepSeek 服务暂时不可用（HTTP " + e.getStatusCode().value() + "）";
-            };
-            throw new ApiException(HttpStatus.BAD_GATEWAY, ErrorCode.AI_UPSTREAM_ERROR, hint);
+            throw mapUpstreamStatus(e.getStatusCode().value());
         } catch (Exception e) {
             log.warn("DeepSeek API request failed: {}", e.getClass().getSimpleName());
             throw new ApiException(
@@ -102,6 +93,102 @@ public class HttpDeepSeekClient implements DeepSeekClient {
                     ErrorCode.AI_UPSTREAM_ERROR,
                     "连接 DeepSeek 超时或失败，请稍后重试");
         }
+    }
+
+    @Override
+    public void stream(List<ChatMessage> messages, Consumer<String> onDelta) {
+        AppProperties.DeepSeekProperties cfg = requireConfigured();
+        try {
+            String bodyJson = objectMapper.writeValueAsString(buildPayload(cfg.getModel(), messages, true));
+            HttpClient httpClient = HttpClient.newBuilder()
+                    .connectTimeout(Duration.ofSeconds(10))
+                    .build();
+            HttpRequest request = HttpRequest.newBuilder()
+                    .uri(URI.create(cfg.getBaseUrl() + "/chat/completions"))
+                    .timeout(Duration.ofSeconds(cfg.getTimeoutSeconds()))
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + cfg.getApiKey())
+                    .header(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
+                    .header(HttpHeaders.ACCEPT, MediaType.TEXT_EVENT_STREAM_VALUE)
+                    .POST(HttpRequest.BodyPublishers.ofString(bodyJson, StandardCharsets.UTF_8))
+                    .build();
+
+            HttpResponse<InputStream> response = httpClient.send(request, HttpResponse.BodyHandlers.ofInputStream());
+            if (response.statusCode() < 200 || response.statusCode() >= 300) {
+                try (InputStream ignored = response.body()) {
+                    throw mapUpstreamStatus(response.statusCode());
+                }
+            }
+
+            try (BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(response.body(), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    if (!line.startsWith("data:")) {
+                        continue;
+                    }
+                    String data = line.substring(5).trim();
+                    if (data.isEmpty()) {
+                        continue;
+                    }
+                    if ("[DONE]".equals(data)) {
+                        break;
+                    }
+                    JsonNode root = objectMapper.readTree(data);
+                    JsonNode choices = root.path("choices");
+                    if (choices.isArray() && !choices.isEmpty()) {
+                        JsonNode deltaNode = choices.get(0).path("delta").path("content");
+                        if (deltaNode.isTextual()) {
+                            String piece = deltaNode.asText();
+                            if (!piece.isEmpty()) {
+                                onDelta.accept(piece);
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (ApiException e) {
+            throw e;
+        } catch (Exception e) {
+            log.warn("DeepSeek stream failed: {}", e.getClass().getSimpleName());
+            throw new ApiException(
+                    HttpStatus.BAD_GATEWAY,
+                    ErrorCode.AI_UPSTREAM_ERROR,
+                    "连接 DeepSeek 流式输出中断，请稍后重试");
+        }
+    }
+
+    private AppProperties.DeepSeekProperties requireConfigured() {
+        AppProperties.DeepSeekProperties cfg = properties.getDeepseek();
+        String apiKey = cfg.getApiKey();
+        if (apiKey == null || apiKey.isBlank()) {
+            throw new ApiException(
+                    HttpStatus.SERVICE_UNAVAILABLE,
+                    ErrorCode.AI_NOT_CONFIGURED,
+                    "服务端尚未配置 DeepSeek API Key");
+        }
+        return cfg;
+    }
+
+    private Map<String, Object> buildPayload(String model, List<ChatMessage> messages, boolean stream) {
+        return Map.of(
+                "model", model,
+                "messages", messages.stream()
+                        .map(m -> Map.of("role", m.role(), "content", m.content()))
+                        .toList(),
+                "temperature", 0.4,
+                "max_tokens", 1400,
+                "stream", stream);
+    }
+
+    private ApiException mapUpstreamStatus(int status) {
+        log.warn("DeepSeek API error status={}", status);
+        String hint = switch (status) {
+            case 401 -> "DeepSeek API Key 无效或已过期";
+            case 402 -> "DeepSeek 账户余额不足";
+            case 429 -> "DeepSeek 请求过于频繁，请稍后再试";
+            default -> "DeepSeek 服务暂时不可用（HTTP " + status + "）";
+        };
+        return new ApiException(HttpStatus.BAD_GATEWAY, ErrorCode.AI_UPSTREAM_ERROR, hint);
     }
 
     private record DeepSeekApiResponse(String model, List<Choice> choices) {

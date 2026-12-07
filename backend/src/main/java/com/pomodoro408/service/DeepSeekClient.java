@@ -1,6 +1,7 @@
 package com.pomodoro408.service;
 
 import java.util.List;
+import java.util.function.Consumer;
 
 public interface DeepSeekClient {
 
@@ -9,4 +10,11 @@ public interface DeepSeekClient {
     record ChatResult(String answer, String model) {}
 
     ChatResult complete(List<ChatMessage> messages);
+
+    default void stream(List<ChatMessage> messages, Consumer<String> onDelta) {
+        ChatResult result = complete(messages);
+        if (result != null && result.answer() != null && !result.answer().isEmpty()) {
+            onDelta.accept(result.answer());
+        }
+    }
 }
