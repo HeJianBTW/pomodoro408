@@ -867,6 +867,7 @@ private struct ReviewCardQaSheet: View {
         let cardTitle = card.title
         let subjectRaw = card.subjectRaw
         let content = card.reviewHtml ?? card.rawNote ?? ""
+        let isSynced = card.syncState == .SYNCED
 
         activeStreamTask?.cancel()
         activeStreamTask = Task {
@@ -876,6 +877,7 @@ private struct ReviewCardQaSheet: View {
                     title: cardTitle,
                     subjectRaw: subjectRaw,
                     content: content,
+                    isSynced: isSynced,
                     question: cleaned,
                     history: priorHistory
                 ) { delta in

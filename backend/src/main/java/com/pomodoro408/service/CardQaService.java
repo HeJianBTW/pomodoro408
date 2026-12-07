@@ -57,6 +57,16 @@ public class CardQaService {
     public SseEmitter askStream(String cardId, AskRequest request) {
         List<ChatMessage> messages = prepareMessages(cardId, request);
         SseEmitter emitter = new SseEmitter(90_000L);
+        emitter.onTimeout(emitter::complete);
+        emitter.onError(ex -> emitter.complete());
+        try {
+            // Flush HTTP 200 + text/event-stream headers immediately through proxies/Cloudflare
+            // before waiting on DeepSeek's first token.
+            emitter.send(SseEmitter.event().comment("connected"));
+        } catch (Exception ignored) {
+            emitter.complete();
+            return emitter;
+        }
         CompletableFuture.runAsync(() -> {
             try {
                 deepSeek.stream(messages, delta -> {

@@ -797,11 +797,20 @@ final class AppCoordinator {
         let message: String?
     }
 
+    private static let qaStreamSession: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 60
+        config.timeoutIntervalForResource = 120
+        config.waitsForConnectivity = true
+        return URLSession(configuration: config)
+    }()
+
     func streamAskReviewCard(
         cardId: String,
         title: String,
         subjectRaw: String,
         content: String,
+        isSynced: Bool,
         question: String,
         history: [CardQaMessage],
         onDelta: @escaping @MainActor (String) -> Void
@@ -816,66 +825,84 @@ final class AppCoordinator {
             throw CardQaError.invalidServerURL
         }
 
+        // Synced cards already exist on the server; avoid uploading large HTML payloads over mobile networks.
+        let safeFallbackContent = isSynced ? "" : String(content.prefix(6000))
         let payload = CardQaAskPayload(
             question: question,
             history: history.suffix(10).map { .init(role: $0.role, content: $0.content) },
-            fallbackTitle: title,
-            fallbackSubject: subjectRaw,
-            fallbackContent: content
+            fallbackTitle: isSynced ? "" : title,
+            fallbackSubject: isSynced ? "" : subjectRaw,
+            fallbackContent: safeFallbackContent
         )
 
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
-        request.timeoutInterval = 90
+        request.timeoutInterval = 60
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         request.httpBody = try JSONEncoder().encode(payload)
 
-        let bytes: URLSession.AsyncBytes
-        let response: URLResponse
+        var receivedAnyDelta = false
         do {
-            (bytes, response) = try await URLSession.shared.bytes(for: request)
-        } catch {
-            throw CardQaError.network("网络请求失败：\(error.localizedDescription)")
-        }
-
-        guard let http = response as? HTTPURLResponse else {
-            throw CardQaError.network("服务端响应异常")
-        }
-        guard (200..<300).contains(http.statusCode) else {
-            var errorBody = Data()
-            for try await byte in bytes {
-                errorBody.append(byte)
-                if errorBody.count > 4096 { break }
+            let (bytes, response) = try await Self.qaStreamSession.bytes(for: request)
+            guard let http = response as? HTTPURLResponse else {
+                throw CardQaError.network("服务端响应异常")
             }
-            if let err = try? JSONDecoder().decode(CardQaErrorReply.self, from: errorBody),
-               let msg = err.message, !msg.isEmpty {
-                throw CardQaError.serverMessage(msg)
-            }
-            throw CardQaError.serverMessage("服务端返回错误（HTTP \(http.statusCode)）")
-        }
-
-        var currentEvent = ""
-        let decoder = JSONDecoder()
-        for try await line in bytes.lines {
-            try Task.checkCancellation()
-            if line.hasPrefix("event:") {
-                currentEvent = line.dropFirst(6).trimmingCharacters(in: .whitespaces)
-            } else if line.hasPrefix("data:") {
-                let jsonStr = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
-                guard !jsonStr.isEmpty, let jsonData = jsonStr.data(using: .utf8) else { continue }
-                if currentEvent == "done" {
-                    break
-                } else if currentEvent == "error" {
-                    let msg = (try? decoder.decode(CardQaStreamDelta.self, from: jsonData))?.message
-                        ?? "流式生成失败，请稍后重试"
+            guard (200..<300).contains(http.statusCode) else {
+                var errorBody = Data()
+                for try await byte in bytes {
+                    errorBody.append(byte)
+                    if errorBody.count > 4096 { break }
+                }
+                if let err = try? JSONDecoder().decode(CardQaErrorReply.self, from: errorBody),
+                   let msg = err.message, !msg.isEmpty {
                     throw CardQaError.serverMessage(msg)
-                } else if let chunk = (try? decoder.decode(CardQaStreamDelta.self, from: jsonData))?.delta,
-                          !chunk.isEmpty {
-                    await onDelta(chunk)
+                }
+                throw CardQaError.serverMessage("服务端返回错误（HTTP \(http.statusCode)）")
+            }
+
+            var currentEvent = ""
+            let decoder = JSONDecoder()
+            for try await line in bytes.lines {
+                try Task.checkCancellation()
+                if line.hasPrefix("event:") {
+                    currentEvent = line.dropFirst(6).trimmingCharacters(in: .whitespaces)
+                } else if line.hasPrefix("data:") {
+                    let jsonStr = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+                    guard !jsonStr.isEmpty, let jsonData = jsonStr.data(using: .utf8) else { continue }
+                    if currentEvent == "done" {
+                        break
+                    } else if currentEvent == "error" {
+                        let msg = (try? decoder.decode(CardQaStreamDelta.self, from: jsonData))?.message
+                            ?? "流式生成失败，请稍后重试"
+                        throw CardQaError.serverMessage(msg)
+                    } else if let chunk = (try? decoder.decode(CardQaStreamDelta.self, from: jsonData))?.delta,
+                              !chunk.isEmpty {
+                        receivedAnyDelta = true
+                        await onDelta(chunk)
+                    }
                 }
             }
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let qaErr as CardQaError {
+            throw qaErr
+        } catch {
+            // If SSE failed before any delta arrived (e.g. mobile proxy/HTTP3 stall), fall back to non-streaming /ask.
+            if !receivedAnyDelta {
+                let fallbackAnswer = try await askReviewCard(
+                    cardId: cardId,
+                    title: isSynced ? "" : title,
+                    subjectRaw: isSynced ? "" : subjectRaw,
+                    content: safeFallbackContent,
+                    question: question,
+                    history: history
+                )
+                await onDelta(fallbackAnswer)
+                return
+            }
+            throw CardQaError.network("网络请求失败：\(error.localizedDescription)")
         }
     }
 }
