@@ -410,6 +410,7 @@ struct ReviewTabBarGeometry: UIViewRepresentable {
         private var displayLink: CADisplayLink?
         private var lastPlacement: ReviewTabBarPlacement?
         private var lastSubViewOpacities: [ObjectIdentifier: Float] = [:]
+        private var fadingOutViews: Set<ObjectIdentifier> = []
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
@@ -425,6 +426,7 @@ struct ReviewTabBarGeometry: UIViewRepresentable {
             displayLink?.invalidate()
             displayLink = nil
             lastSubViewOpacities.removeAll()
+            fadingOutViews.removeAll()
         }
 
         @objc private func updatePlacement() {
@@ -458,6 +460,7 @@ struct ReviewTabBarGeometry: UIViewRepresentable {
             // presentation opacity to fade out. Also exclude views actively fading out
             // via CAAnimation (presentation opacity strictly decreasing below 0.88).
             var nextOpacities: [ObjectIdentifier: Float] = [:]
+            var nextFadingOut: Set<ObjectIdentifier> = []
             let visibleControl = tabBar.subviews
                 .filter { view in
                     let id = ObjectIdentifier(view)
@@ -466,7 +469,14 @@ struct ReviewTabBarGeometry: UIViewRepresentable {
                     let prevAlpha = lastSubViewOpacities[id] ?? presAlpha
                     nextOpacities[id] = presAlpha
 
-                    let isFadingOut = presAlpha < prevAlpha - 0.005 && presAlpha < 0.88
+                    let wasFadingOut = fadingOutViews.contains(id)
+                    let isFadingIn = presAlpha > prevAlpha + 0.005 || presAlpha >= 0.99
+                    let startedFadingOut = presAlpha < prevAlpha - 0.005 && presAlpha < 0.92
+                    let isFadingOut = (wasFadingOut && !isFadingIn) || startedFadingOut
+                    if isFadingOut {
+                        nextFadingOut.insert(id)
+                    }
+
                     return !view.isHidden
                         && modelAlpha > 0.01
                         && !isFadingOut
@@ -475,6 +485,7 @@ struct ReviewTabBarGeometry: UIViewRepresentable {
                 }
                 .max { $0.frame.width < $1.frame.width }
             lastSubViewOpacities = nextOpacities
+            fadingOutViews = nextFadingOut
             guard let visibleControl else { return nil }
             let frame = visibleControl.convert(visibleControl.bounds, to: self)
             let buttonLeft = bounds.maxX - trailingInset - buttonDiameter
@@ -576,10 +587,12 @@ struct QaInlineSvgWebView: UIViewRepresentable {
     }
 
     private static let scriptRegex = try? NSRegularExpression(pattern: #"(?is)<script\b[^>]*>.*?</script>"#)
+    private static let styleTagRegex = try? NSRegularExpression(pattern: #"(?is)<style\b[^>]*>.*?</style>"#)
     private static let foreignObjectRegex = try? NSRegularExpression(pattern: #"(?is)<foreignObject\b[^>]*>.*?</foreignObject>"#)
-    private static let unsafeTagRegex = try? NSRegularExpression(pattern: #"(?is)<(iframe|object|embed)\b[^>]*>.*?</\1>|<(iframe|object|embed)\b[^>]*/?>"#)
+    private static let unsafeTagRegex = try? NSRegularExpression(pattern: #"(?is)<(iframe|object|embed|image|audio|video)\b[^>]*>.*?</\1>|<(iframe|object|embed|image|audio|video)\b[^>]*/?>"#)
     private static let eventHandlerRegex = try? NSRegularExpression(pattern: #"(?i)\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)"#)
-    private static let jsUriRegex = try? NSRegularExpression(pattern: #"(?i)(?:xlink:)?href\s*=\s*(?:"\s*(?:javascript:|https?:)[^"]*"|'\s*(?:javascript:|https?:)[^']*')"#)
+    private static let externalHrefRegex = try? NSRegularExpression(pattern: #"(?i)(?:xlink:)?href\s*=\s*(?:"(?!\s*#)[^"]*"|'(?!\s*#)[^']*')"#)
+    private static let externalUrlRegex = try? NSRegularExpression(pattern: #"(?i)url\(\s*['"]?(?!#)[^)]+\)"#)
     private static let titleRegex = try? NSRegularExpression(pattern: #"(?is)<title\b[^>]*>(.*?)</title>"#)
     private static let viewBoxRegex = try? NSRegularExpression(pattern: #"(?i)viewBox\s*=\s*["']\s*([+-]?[\d.]+)[\s,]+([+-]?[\d.]+)[\s,]+([+-]?[\d.]+)[\s,]+([+-]?[\d.]+)\s*["']"#)
     private static let widthAttrRegex = try? NSRegularExpression(pattern: #"(?i)<svg\b[^>]*\bwidth\s*=\s*["']\s*([\d.]+)"#)
@@ -587,7 +600,7 @@ struct QaInlineSvgWebView: UIViewRepresentable {
 
     nonisolated static func prepare(_ raw: String) -> PreparedSvg? {
         guard let svgStart = raw.range(of: "<svg", options: .caseInsensitive),
-              let svgEnd = raw.range(of: "</svg>", options: [.caseInsensitive, .backwards]),
+              let svgEnd = raw.range(of: "</svg>", options: .caseInsensitive, range: svgStart.lowerBound..<raw.endIndex),
               svgStart.lowerBound < svgEnd.upperBound else {
             return nil
         }
@@ -611,8 +624,8 @@ struct QaInlineSvgWebView: UIViewRepresentable {
             )
         }
 
-        // Strip any unsafe tags, event handlers, or external/JS hrefs.
-        for regex in [scriptRegex, foreignObjectRegex, unsafeTagRegex, eventHandlerRegex, jsUriRegex].compactMap({ $0 }) {
+        // Strip unsafe tags, <style> blocks, event handlers, and any non-internal href/url references.
+        for regex in [scriptRegex, styleTagRegex, foreignObjectRegex, unsafeTagRegex, eventHandlerRegex, externalHrefRegex, externalUrlRegex].compactMap({ $0 }) {
             let ns = svg as NSString
             svg = regex.stringByReplacingMatches(
                 in: svg,
@@ -705,6 +718,7 @@ struct QaInlineSvgWebView: UIViewRepresentable {
         <html>
         <head>
         <meta charset="utf-8">
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src 'none'; font-src 'none'; connect-src 'none';">
         <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
         <style>
           :root { \(vars) }

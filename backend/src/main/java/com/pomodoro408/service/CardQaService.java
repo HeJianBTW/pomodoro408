@@ -72,7 +72,11 @@ public class CardQaService {
                         safeReq.fallbackTitle(),
                         safeReq.fallbackSubject(),
                         safeReq.fallbackContent()));
-        String cacheKey = cardId + "::" + context.title().hashCode() + "::" + context.body().hashCode();
+        String cacheKey = cardId
+                + "::" + context.subject()
+                + "::" + context.title()
+                + "::" + context.body().length()
+                + "::" + context.body().hashCode();
         SuggestResponse cached = suggestionCache.get(cacheKey);
         if (cached != null) {
             return cached;
@@ -285,15 +289,18 @@ public class CardQaService {
                 if (node.isArray()) {
                     List<String> list = new ArrayList<>();
                     for (JsonNode item : node) {
-                        String q = item.asText("").trim();
-                        if (q.length() >= 4 && !list.contains(q)) {
+                        if (!item.isTextual()) {
+                            continue;
+                        }
+                        String q = item.asText().trim();
+                        if (q.length() >= 4 && q.length() <= 60 && !list.contains(q)) {
                             list.add(q);
                         }
                         if (list.size() == 3) {
                             break;
                         }
                     }
-                    if (!list.isEmpty()) {
+                    if (list.size() >= 2) {
                         return list;
                     }
                 }
@@ -307,14 +314,18 @@ public class CardQaService {
                     .replaceFirst("^(?:[-*•]|\\d+[.、)])\\s*", "")
                     .replaceAll("^\"|\"$", "")
                     .trim();
-            if (cleaned.length() >= 4 && !cleaned.startsWith("```") && !fallback.contains(cleaned)) {
+            if (cleaned.length() >= 4
+                    && cleaned.length() <= 60
+                    && !cleaned.startsWith("```")
+                    && (cleaned.endsWith("？") || cleaned.endsWith("?"))
+                    && !fallback.contains(cleaned)) {
                 fallback.add(cleaned);
             }
             if (fallback.size() == 3) {
                 break;
             }
         }
-        return fallback;
+        return fallback.size() >= 2 ? fallback : List.of();
     }
 
     static String extractVisibleText(String html) {

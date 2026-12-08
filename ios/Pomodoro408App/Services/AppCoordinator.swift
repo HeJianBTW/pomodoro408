@@ -745,8 +745,14 @@ final class AppCoordinator {
 
     private var suggestedQuestionsCache: [String: [String]] = [:]
 
+    private func scopedSuggestCacheKey(_ cacheKey: String, serverBase: String) -> String {
+        "\(serverBase)::\(cacheKey)"
+    }
+
     func cachedSuggestedQuestions(for cacheKey: String) -> [String]? {
-        suggestedQuestionsCache[cacheKey]
+        let normalizedBase = Self.normalizeServerURL(serverBaseURLString)
+        guard !normalizedBase.isEmpty else { return nil }
+        return suggestedQuestionsCache[scopedSuggestCacheKey(cacheKey, serverBase: normalizedBase)]
     }
 
     func fetchSuggestedQuestions(
@@ -757,10 +763,11 @@ final class AppCoordinator {
         content: String,
         isSynced: Bool
     ) async -> [String]? {
-        if let cached = suggestedQuestionsCache[cacheKey], !cached.isEmpty {
+        let normalizedBase = Self.normalizeServerURL(serverBaseURLString)
+        let scopedKey = scopedSuggestCacheKey(cacheKey, serverBase: normalizedBase)
+        if let cached = suggestedQuestionsCache[scopedKey], cached.count >= 2 {
             return cached
         }
-        let normalizedBase = Self.normalizeServerURL(serverBaseURLString)
         let token = KeychainTokenStore.loadToken().trimmingCharacters(in: .whitespacesAndNewlines)
         guard !normalizedBase.isEmpty, !token.isEmpty else { return nil }
         guard let encodedId = cardId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
@@ -790,12 +797,14 @@ final class AppCoordinator {
         }
         let cleaned = reply.questions
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-        guard !cleaned.isEmpty else { return nil }
+            .filter { $0.count >= 4 && $0.count <= 60 }
+        guard cleaned.count >= 2 else { return nil }
+        // Guard against stale response if server URL changed mid-flight.
+        guard Self.normalizeServerURL(serverBaseURLString) == normalizedBase else { return nil }
         if suggestedQuestionsCache.count >= 128 {
             suggestedQuestionsCache.removeAll(keepingCapacity: true)
         }
-        suggestedQuestionsCache[cacheKey] = cleaned
+        suggestedQuestionsCache[scopedKey] = cleaned
         return cleaned
     }
 

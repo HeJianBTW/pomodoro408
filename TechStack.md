@@ -241,3 +241,9 @@ pomodoro408/
 - 设置页服务器地址先写入本地草稿；点击“保存服务器地址”或“完成”时经 submitServerAddress 校验完整 http/https 地址后才切服，空地址提交用于停用云端。同一服务身份不重置；测试连接使用草稿地址，不提交切服。
 
 - 本地 JSON 备份导出 exportedAt、tasks、sessions、reviewCards；卡片从 LocalReviewCard 当前值读取，包含独立卡、来源关联、正文、墓碑与尚未同步的复习状态，不从旧 session 复习字段重建。
+
+## 10. 复习卡 AI 答疑与图文解析契约
+- `POST /api/v1/review-cards/{id}/ask`：基于卡片正文与多轮历史调用 DeepSeek 返回单次问答 JSON（`answer`, `model`）；已同步卡片服务端直接查库，未同步本地卡支持可选 `fallbackTitle` / `fallbackSubject` / `fallbackContent`。
+- `POST /api/v1/review-cards/{id}/ask/stream`：SSE 流式输出（`event:delta` / `event:done` / `event:error`），首字节立即刷出 `:connected` 注释帧以穿透代理缓冲；若首字前流式链路失败，iOS 自动降级到 `/ask`。
+- `POST /api/v1/review-cards/{id}/suggested-questions`：按需在打开卡片答疑 Sheet 且客户端未命中缓存时，基于当前卡片上下文生成 2~3 个个性化追问并按 `(cardId, subject, title, bodyHash)` 在服务端与客户端按服务身份双重缓存；返回不足或失败时静默保留本地兜底问题。
+- 图文渲染安全：回答支持 Markdown 表格、语义 Callout 与内联 ` ```svg ` 矢量图解；iOS 端在流式围栏闭合前仅展示占位卡片，闭合后对单根 `<svg>` 执行静态白名单清洗（移除 `<script>` / `<style>` / `<foreignObject>` / `<image>` / 事件属性与外部 `href`/`url()`），并在禁用 JS 与严格 CSP（`default-src 'none'; style-src 'unsafe-inline'`）的 `WKWebView` 中渲染。

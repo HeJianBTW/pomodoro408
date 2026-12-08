@@ -824,6 +824,8 @@ private struct ReviewCardQaSheet: View {
     @State private var draft = ""
     @State private var isLoading = false
     @State private var streamingContent = ""
+    @State private var streamingMessageId: UUID?
+    @State private var activeRequestId: UUID?
     @State private var errorMessage: String?
     @State private var copiedMessageId: UUID?
     @State private var activeStreamTask: Task<Void, Never>?
@@ -834,7 +836,8 @@ private struct ReviewCardQaSheet: View {
         self._messages = messages
         let headings = ReviewCardContentParser.headings(for: card)
         self.displayCardTitle = headings.first.flatMap { $0.isEmpty ? nil : $0 } ?? card.title
-        self.cardCacheKey = ReviewHtmlWebView.documentId(contentId: card.id, html: card.reviewHtml ?? card.rawNote ?? card.title)
+        let compositeContext = "\(card.subjectRaw)::\(card.title)::\(card.reviewHtml ?? card.rawNote ?? "")"
+        self.cardCacheKey = ReviewHtmlWebView.documentId(contentId: card.id, html: compositeContext)
         let fallback = ReviewCardContentParser.buildQuickPrompts(for: card, headings: headings)
         self._suggestedQuestions = State(initialValue: fallback)
     }
@@ -861,7 +864,7 @@ private struct ReviewCardQaSheet: View {
 
                             if isLoading {
                                 streamingRow(accent: accent)
-                                    .id("qa-streaming")
+                                    .id(streamingMessageId ?? UUID())
                             }
 
                             if let errorMessage {
@@ -948,7 +951,7 @@ private struct ReviewCardQaSheet: View {
             isSynced: card.syncState == .SYNCED
         )
         guard !Task.isCancelled else { return }
-        if let fetched, !fetched.isEmpty {
+        if let fetched, fetched.count >= 2 {
             withAnimation(reduceMotion ? .none : .easeInOut(duration: 0.2)) {
                 suggestedQuestions = fetched
                 isAiSuggested = true
@@ -1269,14 +1272,8 @@ private struct ReviewCardQaSheet: View {
     }
 
     private func stopStreaming() {
+        // Only cancel the active task; finalizeStream is the single commit/cleanup path.
         activeStreamTask?.cancel()
-        activeStreamTask = nil
-        let partial = streamingContent.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !partial.isEmpty {
-            messages.append(.init(role: "assistant", content: streamingContent))
-        }
-        streamingContent = ""
-        isLoading = false
     }
 
     private func send(question: String) {
@@ -1287,6 +1284,10 @@ private struct ReviewCardQaSheet: View {
         draft = ""
         errorMessage = nil
         streamingContent = ""
+        let requestId = UUID()
+        let assistantMessageId = UUID()
+        activeRequestId = requestId
+        streamingMessageId = assistantMessageId
         isLoading = true
 
         let cardId = card.id
@@ -1309,6 +1310,7 @@ private struct ReviewCardQaSheet: View {
                     question: cleaned,
                     history: priorHistory
                 ) { delta in
+                    guard activeRequestId == requestId else { return }
                     accumulated += delta
                     let now = ContinuousClock.now
                     // Throttle local UI updates (~15fps) and never touch parent @Binding during streaming.
@@ -1318,36 +1320,54 @@ private struct ReviewCardQaSheet: View {
                     }
                 }
                 await MainActor.run {
-                    let finalAnswer = accumulated.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !finalAnswer.isEmpty {
-                        messages.append(.init(role: "assistant", content: accumulated))
-                    }
-                    streamingContent = ""
-                    isLoading = false
-                    activeStreamTask = nil
+                    finalizeStream(
+                        requestId: requestId,
+                        assistantMessageId: assistantMessageId,
+                        accumulated: accumulated,
+                        error: nil
+                    )
                 }
             } catch is CancellationError {
                 await MainActor.run {
-                    let partial = accumulated.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !partial.isEmpty {
-                        messages.append(.init(role: "assistant", content: accumulated))
-                    }
-                    streamingContent = ""
-                    isLoading = false
-                    activeStreamTask = nil
+                    finalizeStream(
+                        requestId: requestId,
+                        assistantMessageId: assistantMessageId,
+                        accumulated: accumulated,
+                        error: nil
+                    )
                 }
             } catch {
                 await MainActor.run {
-                    let partial = accumulated.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !partial.isEmpty {
-                        messages.append(.init(role: "assistant", content: accumulated))
-                    }
-                    streamingContent = ""
-                    errorMessage = error.localizedDescription
-                    isLoading = false
-                    activeStreamTask = nil
+                    finalizeStream(
+                        requestId: requestId,
+                        assistantMessageId: assistantMessageId,
+                        accumulated: accumulated,
+                        error: error.localizedDescription
+                    )
                 }
             }
+        }
+    }
+
+    @MainActor
+    private func finalizeStream(
+        requestId: UUID,
+        assistantMessageId: UUID,
+        accumulated: String,
+        error: String?
+    ) {
+        guard activeRequestId == requestId else { return }
+        let trimmed = accumulated.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            messages.append(.init(id: assistantMessageId, role: "assistant", content: accumulated))
+        }
+        streamingContent = ""
+        streamingMessageId = nil
+        activeRequestId = nil
+        isLoading = false
+        activeStreamTask = nil
+        if let error {
+            errorMessage = error
         }
     }
 

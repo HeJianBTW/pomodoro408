@@ -171,6 +171,16 @@ class T12CardQaTest {
         HttpResponse<String> second = post("/api/v1/review-cards/" + cardId + "/suggested-questions", Map.of());
         assertThat(second.statusCode()).isEqualTo(200);
         verify(deepSeekClient, org.mockito.Mockito.times(1)).complete(anyList());
+
+        // Invalid non-string/too-few LLM output should return 502 instead of caching garbage.
+        String otherId = UUID.randomUUID().toString();
+        when(deepSeekClient.complete(anyList())).thenReturn(new ChatResult("[123, true, \"仅一条\"]", "deepseek-chat"));
+        HttpResponse<String> badRes = post("/api/v1/review-cards/" + otherId + "/suggested-questions", Map.of(
+                "fallbackTitle", "测试卡",
+                "fallbackSubject", "OS",
+                "fallbackContent", "页表与快表"
+        ));
+        assertThat(badRes.statusCode()).isEqualTo(502);
     }
 
     @Test
