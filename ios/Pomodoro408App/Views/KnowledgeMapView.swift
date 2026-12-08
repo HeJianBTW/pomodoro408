@@ -52,9 +52,7 @@ struct KnowledgeMapView: View {
     @State private var mindExpandedTopicKey: String? = "CN.01::计算机网络概述"
     @State private var mindExpandedSubGroupKey: String? = "CN.01::计算机网络概述::数据交换技术"
     @State private var mindPan: CGSize = .zero
-    @State private var mindDragDelta: CGSize = .zero
     @State private var mindZoom: CGFloat = 0.86
-    @State private var mindPinchDelta: CGFloat = 1.0
     @State private var mindViewportSize: CGSize = .zero
     @State private var mindDidInitialFocus = false
 
@@ -803,35 +801,48 @@ struct KnowledgeMapView: View {
 
     private var notebookMindMapCanvas: some View {
         let layout = computeMindLayout()
-        let effectiveScale = min(1.5, max(0.52, mindZoom * mindPinchDelta))
-        let effectiveOffset = CGSize(
-            width: mindPan.width + mindDragDelta.width,
-            height: mindPan.height + mindDragDelta.height
-        )
 
         return ZStack(alignment: .bottomTrailing) {
             GeometryReader { geo in
-                ZStack(alignment: .topLeading) {
-                    ForEach(layout.edges) { edge in
-                        NotebookBranchCurve(start: edge.start, end: edge.end)
-                            .stroke(
-                                mindEdgeColor(for: edge.state),
-                                style: StrokeStyle(lineWidth: edge.state == .unlearned ? 1.1 : 1.5, lineCap: .round)
-                            )
-                            .allowsHitTesting(false)
-                    }
+                MindMapViewportContainer(
+                    pan: $mindPan,
+                    zoom: $mindZoom,
+                    reduceMotion: reduceMotion
+                ) {
+                    ZStack(alignment: .topLeading) {
+                        Canvas { context, _ in
+                            for edge in layout.edges {
+                                var path = Path()
+                                let midX = (edge.start.x + edge.end.x) / 2
+                                path.move(to: edge.start)
+                                path.addCurve(
+                                    to: edge.end,
+                                    control1: CGPoint(x: midX, y: edge.start.y),
+                                    control2: CGPoint(x: midX, y: edge.end.y)
+                                )
+                                context.stroke(
+                                    path,
+                                    with: .color(mindEdgeColor(for: edge.state)),
+                                    style: StrokeStyle(
+                                        lineWidth: edge.state == .unlearned ? 1.1 : 1.5,
+                                        lineCap: .round
+                                    )
+                                )
+                            }
+                        }
+                        .frame(width: layout.contentWidth, height: layout.contentHeight)
+                        .allowsHitTesting(false)
 
-                    ForEach(layout.items) { item in
-                        mindNodeView(item, in: geo.size)
-                            .position(x: item.x + item.width / 2, y: item.y)
+                        ForEach(layout.items) { item in
+                            mindNodeView(item, in: geo.size)
+                                .position(x: item.x + item.width / 2, y: item.y)
+                        }
                     }
+                    .frame(width: layout.contentWidth, height: layout.contentHeight, alignment: .topLeading)
+                    .animation(reduceMotion ? nil : mapSpring, value: mindExpandedChapterId)
+                    .animation(reduceMotion ? nil : mapSpring, value: mindExpandedTopicKey)
+                    .animation(reduceMotion ? nil : mapSpring, value: mindExpandedSubGroupKey)
                 }
-                .frame(width: layout.contentWidth, height: layout.contentHeight, alignment: .topLeading)
-                .scaleEffect(effectiveScale, anchor: .topLeading)
-                .offset(effectiveOffset)
-                .animation(reduceMotion ? nil : mapSpring, value: mindExpandedChapterId)
-                .animation(reduceMotion ? nil : mapSpring, value: mindExpandedTopicKey)
-                .animation(reduceMotion ? nil : mapSpring, value: mindExpandedSubGroupKey)
                 .onAppear {
                     mindViewportSize = geo.size
                     if !mindDidInitialFocus {
@@ -845,24 +856,6 @@ struct KnowledgeMapView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipped()
-            .contentShape(Rectangle())
-            .gesture(
-                DragGesture()
-                    .onChanged { value in mindDragDelta = value.translation }
-                    .onEnded { value in
-                        mindPan.width += value.translation.width
-                        mindPan.height += value.translation.height
-                        mindDragDelta = .zero
-                    }
-            )
-            .simultaneousGesture(
-                MagnifyGesture()
-                    .onChanged { value in mindPinchDelta = value.magnification }
-                    .onEnded { value in
-                        mindZoom = min(1.5, max(0.52, mindZoom * value.magnification))
-                        mindPinchDelta = 1.0
-                    }
-            )
 
             // Minimal floating zoom controls
             HStack(spacing: 2) {
@@ -1084,8 +1077,6 @@ struct KnowledgeMapView: View {
         let apply = {
             mindZoom = targetZoom
             mindPan = CGSize(width: targetX, height: targetY)
-            mindDragDelta = .zero
-            mindPinchDelta = 1.0
         }
         if animated {
             withAnimation(mapAnimation(mapSpring)) { apply() }
@@ -1323,6 +1314,75 @@ private struct NotebookBranchCurve: Shape {
                 control2: CGPoint(x: midX, y: end.y)
             )
         }
+    }
+}
+
+private struct MindMapViewportContainer<Content: View>: View {
+    @Binding var pan: CGSize
+    @Binding var zoom: CGFloat
+    let reduceMotion: Bool
+    let content: Content
+
+    init(
+        pan: Binding<CGSize>,
+        zoom: Binding<CGFloat>,
+        reduceMotion: Bool,
+        @ViewBuilder content: () -> Content
+    ) {
+        self._pan = pan
+        self._zoom = zoom
+        self.reduceMotion = reduceMotion
+        self.content = content()
+    }
+
+    @State private var dragDelta: CGSize = .zero
+    @State private var pinchDelta: CGFloat = 1.0
+
+    var body: some View {
+        let effectiveScale = min(1.5, max(0.52, zoom * pinchDelta))
+        let effectiveOffset = CGSize(
+            width: pan.width + dragDelta.width,
+            height: pan.height + dragDelta.height
+        )
+
+        content
+            .scaleEffect(effectiveScale, anchor: .topLeading)
+            .offset(effectiveOffset)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 3)
+                    .onChanged { value in
+                        dragDelta = value.translation
+                    }
+                    .onEnded { value in
+                        let baseX = pan.width + value.translation.width
+                        let baseY = pan.height + value.translation.height
+                        let extraX = (value.predictedEndTranslation.width - value.translation.width) * 0.32
+                        let extraY = (value.predictedEndTranslation.height - value.translation.height) * 0.32
+                        let clampedExtraX = min(160, max(-160, extraX))
+                        let clampedExtraY = min(160, max(-160, extraY))
+
+                        pan = CGSize(width: baseX, height: baseY)
+                        dragDelta = .zero
+
+                        if !reduceMotion && (abs(clampedExtraX) > 4 || abs(clampedExtraY) > 4) {
+                            withAnimation(.easeOut(duration: 0.26)) {
+                                pan = CGSize(width: baseX + clampedExtraX, height: baseY + clampedExtraY)
+                            }
+                        }
+                    }
+            )
+            .simultaneousGesture(
+                MagnifyGesture()
+                    .onChanged { value in
+                        pinchDelta = value.magnification
+                    }
+                    .onEnded { value in
+                        zoom = min(1.5, max(0.52, zoom * value.magnification))
+                        pinchDelta = 1.0
+                    }
+            )
     }
 }
 

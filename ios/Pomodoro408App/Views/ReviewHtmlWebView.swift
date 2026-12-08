@@ -455,41 +455,66 @@ struct ReviewTabBarGeometry: UIViewRepresentable {
             let barFrame = tabBar.convert(tabBar.bounds, to: window)
             guard barFrame.maxY >= window.bounds.maxY - window.safeAreaInsets.bottom else { return nil }
 
-            // Prefer the model layer (view.alpha / view.frame) so we detect tab bar
-            // minimization on frame 0 of UIKit's animation instead of waiting for the
-            // presentation opacity to fade out. Also exclude views actively fading out
-            // via CAAnimation (presentation opacity strictly decreasing below 0.88).
+            // Detect tab bar minimization on frame 0:
+            // 1. Check whether any compact left-side minimized control is already visible
+            //    (and not fading out), since UIKit may reveal the minimized circle before
+            //    hiding the wide pill.
+            // 2. Also inspect the presentation frame so a continuous platter shrink triggers
+            //    the moment the right side beneath the button clears.
             var nextOpacities: [ObjectIdentifier: Float] = [:]
             var nextFadingOut: Set<ObjectIdentifier> = []
-            let visibleControl = tabBar.subviews
-                .filter { view in
-                    let id = ObjectIdentifier(view)
-                    let modelAlpha = Float(view.alpha)
-                    let presAlpha = view.layer.presentation()?.opacity ?? modelAlpha
-                    let prevAlpha = lastSubViewOpacities[id] ?? presAlpha
-                    nextOpacities[id] = presAlpha
+            let buttonLeft = bounds.maxX - trailingInset - buttonDiameter
+            var visibleControls: [(view: UIView, frame: CGRect, isCompactLeft: Bool)] = []
 
-                    let wasFadingOut = fadingOutViews.contains(id)
-                    let isFadingIn = presAlpha > prevAlpha + 0.005 || presAlpha >= 0.99
-                    let startedFadingOut = presAlpha < prevAlpha - 0.005 && presAlpha < 0.92
-                    let isFadingOut = (wasFadingOut && !isFadingIn) || startedFadingOut
-                    if isFadingOut {
-                        nextFadingOut.insert(id)
-                    }
+            for view in tabBar.subviews {
+                let id = ObjectIdentifier(view)
+                let modelAlpha = Float(view.alpha)
+                let presAlpha = view.layer.presentation()?.opacity ?? modelAlpha
+                let prevAlpha = lastSubViewOpacities[id] ?? presAlpha
+                nextOpacities[id] = presAlpha
 
-                    return !view.isHidden
-                        && modelAlpha > 0.01
-                        && !isFadingOut
-                        && !view.frame.isEmpty
-                        && tabBar.bounds.insetBy(dx: -0.5, dy: -0.5).contains(view.frame)
+                let wasFadingOut = fadingOutViews.contains(id)
+                let isFadingIn = presAlpha > prevAlpha + 0.005 || presAlpha >= 0.99
+                let startedFadingOut = presAlpha < prevAlpha - 0.005 && presAlpha < 0.94
+                let isFadingOut = (wasFadingOut && !isFadingIn) || startedFadingOut
+                if isFadingOut {
+                    nextFadingOut.insert(id)
                 }
-                .max { $0.frame.width < $1.frame.width }
+
+                guard !view.isHidden,
+                      modelAlpha > 0.01,
+                      !isFadingOut,
+                      !view.frame.isEmpty,
+                      tabBar.bounds.insetBy(dx: -0.5, dy: -0.5).contains(view.frame) else {
+                    continue
+                }
+
+                let modelFrame = view.convert(view.bounds, to: self)
+                let effectiveFrame: CGRect
+                if let presFrameInBar = view.layer.presentation()?.frame, !presFrameInBar.isEmpty {
+                    let presFrame = tabBar.convert(presFrameInBar, to: self)
+                    effectiveFrame = presFrame.maxX < modelFrame.maxX ? presFrame : modelFrame
+                } else {
+                    effectiveFrame = modelFrame
+                }
+                let isCompactLeft = effectiveFrame.maxX <= buttonLeft - 12
+                visibleControls.append((view, effectiveFrame, isCompactLeft))
+            }
+
             lastSubViewOpacities = nextOpacities
             fadingOutViews = nextFadingOut
-            guard let visibleControl else { return nil }
-            let frame = visibleControl.convert(visibleControl.bounds, to: self)
-            let buttonLeft = bounds.maxX - trailingInset - buttonDiameter
-            let isInline = frame.maxX <= buttonLeft - 12
+
+            // If a compact minimized control on the left is visible, prefer it immediately
+            // even while the wide pill is still finishing its fade/collapse.
+            let chosen: (view: UIView, frame: CGRect, isCompactLeft: Bool)?
+            if let compact = visibleControls.first(where: { $0.isCompactLeft }) {
+                chosen = compact
+            } else {
+                chosen = visibleControls.max { $0.frame.width < $1.frame.width }
+            }
+            guard let chosen else { return nil }
+            let frame = chosen.frame
+            let isInline = chosen.isCompactLeft
             let bottom = isInline ? frame.midY + buttonDiameter / 2 : frame.minY - 12
             return ReviewTabBarPlacement(bottomInset: max(0, (bounds.maxY - bottom).rounded()), isInline: isInline)
         }

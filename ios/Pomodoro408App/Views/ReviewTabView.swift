@@ -670,8 +670,8 @@ private struct ReviewQaFloatingButton: View {
         let animate = changedRows && !reduceMotion
         let anim: Animation? = animate
             ? (newPlacement?.isInline == true
-                ? .spring(response: 0.26, dampingFraction: 0.86)
-                : .spring(response: 0.22, dampingFraction: 0.90))
+                ? .spring(response: 0.19, dampingFraction: 0.90)
+                : .spring(response: 0.18, dampingFraction: 0.92))
             : nil
         withAnimation(anim) {
             if reduceMotion && changedRows && placement != nil {
@@ -817,10 +817,9 @@ private struct ReviewCardQaSheet: View {
     @Binding var messages: [AppCoordinator.CardQaMessage]
     private let displayCardTitle: String
     private let cardCacheKey: String
+    private let fallbackQuestions: [String]
 
-    @State private var suggestedQuestions: [String]
-    @State private var isAiSuggested = false
-    @State private var isLoadingSuggestions = false
+    @State private var suggestedQuestions: [String] = []
     @State private var draft = ""
     @State private var isLoading = false
     @State private var streamingContent = ""
@@ -828,6 +827,7 @@ private struct ReviewCardQaSheet: View {
     @State private var activeRequestId: UUID?
     @State private var errorMessage: String?
     @State private var copiedMessageId: UUID?
+    @State private var expandedSvg: QaExpandedSvgItem?
     @State private var activeStreamTask: Task<Void, Never>?
     @FocusState private var isInputFocused: Bool
 
@@ -838,23 +838,25 @@ private struct ReviewCardQaSheet: View {
         self.displayCardTitle = headings.first.flatMap { $0.isEmpty ? nil : $0 } ?? card.title
         let compositeContext = "\(card.subjectRaw)::\(card.title)::\(card.reviewHtml ?? card.rawNote ?? "")"
         self.cardCacheKey = ReviewHtmlWebView.documentId(contentId: card.id, html: compositeContext)
-        let fallback = ReviewCardContentParser.buildQuickPrompts(for: card, headings: headings)
-        self._suggestedQuestions = State(initialValue: fallback)
+        self.fallbackQuestions = ReviewCardContentParser.buildQuickPrompts(for: card, headings: headings)
     }
 
     var body: some View {
         let accent = MonolithPalette.accent(for: colorScheme)
-        let canvas = colorScheme == .dark ? MonolithPalette.graphiteCanvas : Color(uiColor: .systemGroupedBackground)
+        let canvas = colorScheme == .dark ? MonolithPalette.graphiteCanvas : Color(uiColor: .systemBackground)
 
         NavigationStack {
             VStack(spacing: 0) {
                 ScrollViewReader { proxy in
                     ScrollView {
-                        VStack(alignment: .leading, spacing: 18) {
+                        VStack(alignment: .leading, spacing: 20) {
                             cardContextBanner(accent: accent)
 
                             if messages.isEmpty && !isLoading {
-                                quickPromptsSection(accent: accent)
+                                if !suggestedQuestions.isEmpty {
+                                    quickPromptsSection(accent: accent)
+                                        .transition(.opacity)
+                                }
                             } else {
                                 ForEach(messages) { msg in
                                     messageRow(msg, accent: accent)
@@ -876,9 +878,9 @@ private struct ReviewCardQaSheet: View {
                                 .frame(height: 1)
                                 .id("qa-bottom")
                         }
-                        .padding(.horizontal, 16)
-                        .padding(.top, 12)
-                        .padding(.bottom, 20)
+                        .padding(.horizontal, 18)
+                        .padding(.top, 10)
+                        .padding(.bottom, 24)
                     }
                     .scrollDismissesKeyboard(.interactively)
                     .onChange(of: messages.count) { _, _ in
@@ -925,6 +927,9 @@ private struct ReviewCardQaSheet: View {
         }
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
+        .sheet(item: $expandedSvg) { item in
+            QaSvgFullscreenSheet(item: item)
+        }
         .task(id: cardCacheKey) {
             await loadSuggestedQuestions()
         }
@@ -935,13 +940,10 @@ private struct ReviewCardQaSheet: View {
     }
 
     private func loadSuggestedQuestions() async {
-        if let cached = coordinator.cachedSuggestedQuestions(for: cardCacheKey), !cached.isEmpty {
+        if let cached = coordinator.cachedSuggestedQuestions(for: cardCacheKey), cached.count >= 2 {
             suggestedQuestions = cached
-            isAiSuggested = true
-            isLoadingSuggestions = false
             return
         }
-        isLoadingSuggestions = true
         let fetched = await coordinator.fetchSuggestedQuestions(
             cardId: card.id,
             cacheKey: cardCacheKey,
@@ -951,57 +953,29 @@ private struct ReviewCardQaSheet: View {
             isSynced: card.syncState == .SYNCED
         )
         guard !Task.isCancelled else { return }
-        if let fetched, fetched.count >= 2 {
-            withAnimation(reduceMotion ? .none : .easeInOut(duration: 0.2)) {
-                suggestedQuestions = fetched
-                isAiSuggested = true
-            }
+        let resolved = (fetched?.count ?? 0) >= 2 ? (fetched ?? fallbackQuestions) : fallbackQuestions
+        withAnimation(reduceMotion ? .none : .easeOut(duration: 0.22)) {
+            suggestedQuestions = resolved
         }
-        isLoadingSuggestions = false
     }
 
     private func cardContextBanner(accent: Color) -> some View {
-        let cardSurface = colorScheme == .dark
-            ? MonolithPalette.graphiteCard
-            : Color(uiColor: .secondarySystemGroupedBackground)
+        HStack(spacing: 8) {
+            Text(card.subject.shortNameZh)
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(accent)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2.5)
+                .background(accent.opacity(colorScheme == .dark ? 0.16 : 0.11), in: Capsule())
 
-        return HStack(spacing: 12) {
-            RoundedRectangle(cornerRadius: 2, style: .continuous)
-                .fill(accent)
-                .frame(width: 3, height: 34)
-
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Text(card.subject.shortNameZh)
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(accent)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2)
-                        .background(accent.opacity(colorScheme == .dark ? 0.16 : 0.12), in: Capsule())
-
-                    Text("当前复习卡片")
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                }
-
-                Text(displayCardTitle)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(2)
-            }
+            Text(displayCardTitle)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
 
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
-        .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(cardSurface)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.06), lineWidth: 1 / displayScale)
-        )
+        .padding(.bottom, 2)
     }
 
     private func quickPromptsSection(accent: Color) -> some View {
@@ -1009,46 +983,12 @@ private struct ReviewCardQaSheet: View {
             ? MonolithPalette.graphiteCard
             : Color(uiColor: .secondarySystemGroupedBackground)
 
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 6) {
-                Text("猜你想问")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-
-                if isAiSuggested {
-                    HStack(spacing: 3) {
-                        Image(systemName: "sparkles")
-                            .font(.system(size: 9, weight: .semibold))
-                        Text("AI 定制")
-                            .font(.caption2.weight(.medium))
-                    }
-                    .foregroundStyle(accent)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(accent.opacity(colorScheme == .dark ? 0.14 : 0.10), in: Capsule())
-                } else if isLoadingSuggestions {
-                    ProgressView()
-                        .controlSize(.mini)
-                    Text("定制中…")
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                }
-
-                Spacer()
-            }
-            .padding(.horizontal, 2)
-
-            ForEach(Array(suggestedQuestions.enumerated()), id: \.offset) { index, prompt in
+        return VStack(alignment: .leading, spacing: 9) {
+            ForEach(Array(suggestedQuestions.enumerated()), id: \.offset) { _, prompt in
                 Button {
                     send(question: prompt)
                 } label: {
                     HStack(alignment: .center, spacing: 10) {
-                        Text(String(format: "%02d", index + 1))
-                            .font(.caption2.weight(.semibold).monospacedDigit())
-                            .foregroundStyle(accent)
-                            .frame(width: 24, height: 24)
-                            .background(accent.opacity(colorScheme == .dark ? 0.14 : 0.10), in: Circle())
-
                         Text(prompt)
                             .font(.subheadline)
                             .foregroundStyle(.primary)
@@ -1073,79 +1013,53 @@ private struct ReviewCardQaSheet: View {
                 .buttonStyle(MonolithPressButtonStyle())
             }
         }
-        .padding(.top, 2)
     }
 
     @ViewBuilder
     private func messageRow(_ msg: AppCoordinator.CardQaMessage, accent: Color) -> some View {
         if msg.role == "user" {
             HStack {
-                Spacer(minLength: 44)
+                Spacer(minLength: 48)
                 Text(msg.content)
-                    .font(.subheadline)
+                    .font(.system(size: 15))
                     .foregroundStyle(.primary)
-                    .padding(.horizontal, 14)
+                    .padding(.horizontal, 15)
                     .padding(.vertical, 10)
                     .background(
-                        RoundedRectangle(cornerRadius: 18, style: .continuous)
-                            .fill(accent.opacity(colorScheme == .dark ? 0.22 : 0.14))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 18, style: .continuous)
-                            .strokeBorder(accent.opacity(colorScheme == .dark ? 0.28 : 0.20), lineWidth: 1 / displayScale)
+                        RoundedRectangle(cornerRadius: 20, style: .continuous)
+                            .fill(colorScheme == .dark ? MonolithPalette.graphiteCard : Color(uiColor: .secondarySystemGroupedBackground))
                     )
                     .textSelection(.enabled)
             }
         } else if !msg.content.isEmpty {
-            assistantCard(content: msg.content, messageId: msg.id, isStreaming: false, accent: accent)
+            assistantBlock(content: msg.content, messageId: msg.id, isStreaming: false, accent: accent)
         }
     }
 
     private func streamingRow(accent: Color) -> some View {
         Group {
             if streamingContent.isEmpty {
-                HStack(spacing: 9) {
-                    ProgressView()
-                        .controlSize(.small)
-                        .tint(accent)
-                    Text("DeepSeek 正在整理图文解析…")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.secondary)
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 12)
-                .background(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(colorScheme == .dark ? MonolithPalette.graphiteCard : Color(uiColor: .secondarySystemGroupedBackground))
-                )
+                QaThinkingDot(accent: accent, reduceMotion: reduceMotion)
+                    .padding(.vertical, 6)
             } else {
-                assistantCard(content: streamingContent, messageId: nil, isStreaming: true, accent: accent)
+                assistantBlock(content: streamingContent, messageId: nil, isStreaming: true, accent: accent)
             }
         }
     }
 
-    private func assistantCard(content: String, messageId: UUID?, isStreaming: Bool, accent: Color) -> some View {
-        let surface = colorScheme == .dark
-            ? MonolithPalette.graphiteCard
-            : Color(uiColor: .secondarySystemGroupedBackground)
+    private func assistantBlock(content: String, messageId: UUID?, isStreaming: Bool, accent: Color) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            QaMarkdownView(
+                markdown: content,
+                isStreaming: isStreaming,
+                onTapSvg: { title, svg, ratio in
+                    expandedSvg = QaExpandedSvgItem(title: title, sanitizedSvg: svg, aspectRatio: ratio)
+                }
+            )
+            .frame(maxWidth: .infinity, alignment: .leading)
 
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 6) {
-                Image(systemName: "sparkles")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(accent)
-
-                Text(isStreaming ? "DeepSeek · 生成中" : "DeepSeek · 图文解析")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.secondary)
-
-                Spacer()
-
-                if isStreaming {
-                    ProgressView()
-                        .controlSize(.mini)
-                        .tint(accent)
-                } else if let messageId {
+            if !isStreaming, let messageId {
+                HStack(spacing: 14) {
                     Button {
                         UIPasteboard.general.string = content
                         copiedMessageId = messageId
@@ -1156,30 +1070,22 @@ private struct ReviewCardQaSheet: View {
                             }
                         }
                     } label: {
-                        HStack(spacing: 3) {
+                        HStack(spacing: 4) {
                             Image(systemName: copiedMessageId == messageId ? "checkmark" : "doc.on.doc")
-                                .font(.system(size: 10, weight: .medium))
-                            Text(copiedMessageId == messageId ? "已复制" : "复制")
-                                .font(.caption2)
+                                .font(.system(size: 11, weight: .medium))
+                            if copiedMessageId == messageId {
+                                Text("已复制")
+                                    .font(.caption2)
+                            }
                         }
-                        .foregroundStyle(copiedMessageId == messageId ? accent : .secondary)
+                        .foregroundStyle(copiedMessageId == messageId ? accent : Color.secondary)
+                        .padding(.vertical, 4)
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("复制回答")
                 }
             }
-
-            QaMarkdownView(markdown: content, isStreaming: isStreaming)
-                .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(16)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(surface)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.06), lineWidth: 1 / displayScale)
-        )
     }
 
     private func errorBanner(_ message: String, accent: Color) -> some View {
@@ -1380,11 +1286,79 @@ private struct ReviewCardQaSheet: View {
     }
 }
 
+private struct QaExpandedSvgItem: Identifiable {
+    let id = UUID()
+    let title: String?
+    let sanitizedSvg: String
+    let aspectRatio: CGFloat
+}
+
+private struct QaThinkingDot: View {
+    let accent: Color
+    let reduceMotion: Bool
+    @State private var pulse = false
+
+    var body: some View {
+        Circle()
+            .fill(accent)
+            .frame(width: 10, height: 10)
+            .scaleEffect(reduceMotion ? 1.0 : (pulse ? 1.28 : 0.78))
+            .opacity(reduceMotion ? 0.75 : (pulse ? 1.0 : 0.42))
+            .onAppear {
+                guard !reduceMotion else { return }
+                withAnimation(.easeInOut(duration: 0.75).repeatForever(autoreverses: true)) {
+                    pulse = true
+                }
+            }
+            .accessibilityLabel("正在生成回答")
+    }
+}
+
+private struct QaSvgFullscreenSheet: View {
+    let item: QaExpandedSvgItem
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var scale: CGFloat = 1.0
+    @State private var pinchDelta: CGFloat = 1.0
+
+    var body: some View {
+        let canvas = colorScheme == .dark ? MonolithPalette.graphiteCanvas : Color(uiColor: .systemBackground)
+        NavigationStack {
+            GeometryReader { geo in
+                ScrollView([.horizontal, .vertical], showsIndicators: false) {
+                    QaInlineSvgWebView(rawSvg: item.sanitizedSvg, colorScheme: colorScheme)
+                        .aspectRatio(item.aspectRatio, contentMode: .fit)
+                        .frame(width: max(280, geo.size.width - 32) * min(2.6, max(1.0, scale * pinchDelta)))
+                        .padding(16)
+                }
+                .simultaneousGesture(
+                    MagnifyGesture()
+                        .onChanged { value in pinchDelta = value.magnification }
+                        .onEnded { value in
+                            scale = min(2.6, max(1.0, scale * value.magnification))
+                            pinchDelta = 1.0
+                        }
+                )
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(canvas.ignoresSafeArea())
+            .navigationTitle(item.title ?? "图解")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("完成") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
 private struct QaMarkdownView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.displayScale) private var displayScale
     let markdown: String
     var isStreaming = false
+    var onTapSvg: ((String?, String, CGFloat) -> Void)? = nil
 
     private enum CalloutKind {
         case summary
@@ -1400,6 +1374,7 @@ private struct QaMarkdownView: View {
         case callout(kind: CalloutKind, text: String)
         case svg(title: String?, sanitizedSvg: String, aspectRatio: CGFloat)
         case svgPlaceholder
+        case formula(String)
         case diagram(title: String, content: String)
         case code(language: String?, content: String)
         case table(headers: [String], rows: [[String]])
@@ -1464,6 +1439,9 @@ private struct QaMarkdownView: View {
         case .svgPlaceholder:
             svgLoadingPlaceholder(accent: accent)
 
+        case let .formula(expr):
+            formulaCard(expr)
+
         case let .diagram(title, content):
             diagramCard(title: title, content: content, accent: accent)
 
@@ -1480,58 +1458,86 @@ private struct QaMarkdownView: View {
 
     private func svgIllustrationCard(title: String?, sanitizedSvg: String, aspectRatio: CGFloat) -> some View {
         let cardSurface = colorScheme == .dark
-            ? MonolithPalette.graphiteCanvas
+            ? MonolithPalette.graphiteCard
             : Color(uiColor: .systemBackground)
 
-        return VStack(alignment: .leading, spacing: 10) {
-            if let title, !title.isEmpty {
-                Text(title)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-            }
+        return Button {
+            onTapSvg?(title, sanitizedSvg, aspectRatio)
+        } label: {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .center, spacing: 8) {
+                    if let title, !title.isEmpty {
+                        Text(title)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    }
+                    Spacer(minLength: 4)
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.tertiary)
+                }
 
-            QaInlineSvgWebView(rawSvg: sanitizedSvg, colorScheme: colorScheme)
-                .frame(maxWidth: .infinity)
-                .aspectRatio(aspectRatio, contentMode: .fit)
+                QaInlineSvgWebView(rawSvg: sanitizedSvg, colorScheme: colorScheme)
+                    .frame(maxWidth: .infinity)
+                    .aspectRatio(aspectRatio, contentMode: .fit)
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(cardSurface)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.09), lineWidth: 1 / displayScale)
+            )
         }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .buttonStyle(.plain)
+    }
+
+    private func formulaCard(_ expr: String) -> some View {
+        let surface = colorScheme == .dark
+            ? MonolithPalette.graphiteCard
+            : Color(uiColor: .secondarySystemGroupedBackground)
+
+        return ScrollView(.horizontal, showsIndicators: false) {
+            Text(expr)
+                .font(.system(size: 14, weight: .medium, design: .monospaced))
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: true, vertical: false)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 11)
+        }
+        .frame(maxWidth: .infinity, alignment: .center)
         .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(cardSurface)
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(surface)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.08), lineWidth: 1 / displayScale)
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.06), lineWidth: 1 / displayScale)
         )
     }
 
     private func svgLoadingPlaceholder(accent: Color) -> some View {
         let cardSurface = colorScheme == .dark
-            ? MonolithPalette.graphiteCanvas
-            : Color(uiColor: .systemBackground)
+            ? MonolithPalette.graphiteCard
+            : Color(uiColor: .secondarySystemGroupedBackground)
 
-        return HStack(spacing: 10) {
-            ProgressView()
-                .controlSize(.small)
-                .tint(accent)
-            Text("正在绘制矢量图解…")
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.secondary)
-            Spacer()
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 20)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(cardSurface)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.07), lineWidth: 1 / displayScale)
-        )
+        return RoundedRectangle(cornerRadius: 16, style: .continuous)
+            .fill(cardSurface)
+            .frame(maxWidth: .infinity)
+            .frame(height: 120)
+            .overlay {
+                ProgressView()
+                    .controlSize(.small)
+                    .tint(accent)
+            }
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.09 : 0.06), lineWidth: 1 / displayScale)
+            )
     }
 
     private func calloutView(kind: CalloutKind, text: String, accent: Color) -> some View {
@@ -1768,6 +1774,8 @@ private struct QaMarkdownView: View {
                 } else {
                     blocks.append(.code(language: codeLang, content: content))
                 }
+            } else if lang == "math" || lang == "formula" {
+                blocks.append(.formula(content))
             } else if lang == "diagram" || lang == "flow" || lang == "ascii" || lang == "tree" {
                 blocks.append(.diagram(title: "结构图解", content: content))
             } else {
