@@ -624,11 +624,20 @@ private struct ReviewCardQaSheet: View {
     @State private var activeStreamTask: Task<Void, Never>?
     @FocusState private var isInputFocused: Bool
 
-    private let quickPrompts = [
-        "用一句话讲清核心原理",
-        "408 真题常考哪些坑？",
-        "举个具体例子帮我理解"
-    ]
+    private var extractedHeadings: [String] {
+        Self.extractHeadings(from: card.reviewHtml)
+    }
+
+    private var displayCardTitle: String {
+        if let h1 = extractedHeadings.first, !h1.isEmpty {
+            return h1
+        }
+        return card.title
+    }
+
+    private var quickPrompts: [String] {
+        Self.buildQuickPrompts(for: card, headings: extractedHeadings)
+    }
 
     var body: some View {
         let accent = MonolithPalette.accent(for: colorScheme)
@@ -750,7 +759,7 @@ private struct ReviewCardQaSheet: View {
             Text(card.subject.displayNameZh)
                 .font(.caption2.weight(.medium))
                 .foregroundStyle(.tertiary)
-            Text(card.title)
+            Text(displayCardTitle)
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.primary)
                 .lineLimit(2)
@@ -929,6 +938,77 @@ private struct ReviewCardQaSheet: View {
             messages.removeLast()
         }
         send(question: question)
+    }
+
+    private static func extractHeadings(from html: String?) -> [String] {
+        guard let html, !html.isEmpty else { return [] }
+        let pattern = #"(?is)<h([1-3])\b[^>]*>(.*?)</h\1>"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        let ns = html as NSString
+        let matches = regex.matches(in: html, range: NSRange(location: 0, length: ns.length))
+        var results: [String] = []
+        var seen = Set<String>()
+        for match in matches {
+            guard match.numberOfRanges >= 3 else { continue }
+            var text = ns.substring(with: match.range(at: 2))
+            text = text.replacingOccurrences(of: #"<[^>]+>"#, with: "", options: .regularExpression)
+            text = text.replacingOccurrences(of: "&nbsp;", with: " ")
+                .replacingOccurrences(of: "&amp;", with: "&")
+                .replacingOccurrences(of: "&lt;", with: "<")
+                .replacingOccurrences(of: "&gt;", with: ">")
+            // Strip leading section numbering like "01 " or "1. "
+            text = text.replacingOccurrences(of: #"^\s*(?:0?\d+[\.、\s]+)"#, with: "", options: .regularExpression)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if text.count >= 2, seen.insert(text).inserted {
+                results.append(text)
+            }
+            if results.count >= 5 { break }
+        }
+        return results
+    }
+
+    private static func compactTopic(_ raw: String, maxChars: Int = 18) -> String {
+        let cleaned = raw.components(separatedBy: CharacterSet(charactersIn: "：:—–|")).first?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? raw
+        if cleaned.count <= maxChars { return cleaned }
+        return String(cleaned.prefix(maxChars)) + "…"
+    }
+
+    private static func buildQuickPrompts(for card: LocalReviewCard, headings: [String]) -> [String] {
+        let primary = compactTopic(headings.first ?? card.title)
+        let secondary = headings.dropFirst().first.map { compactTopic($0) }
+
+        var prompts: [String] = []
+
+        if primary.localizedCaseInsensitiveContains("vs")
+            || primary.contains("与")
+            || primary.contains("对比")
+            || primary.contains("区别")
+            || primary.contains("、") {
+            prompts.append("「\(primary)」的核心区别和判断标准是什么？")
+        } else {
+            prompts.append("用一句话讲清「\(primary)」的核心原理")
+        }
+
+        if let secondary, secondary != primary {
+            prompts.append("结合例子展开讲讲「\(secondary)」")
+        } else {
+            switch card.subject {
+            case .CN:
+                prompts.append("「\(primary)」涉及的协议流程或计算题怎么解？")
+            case .OS:
+                prompts.append("「\(primary)」在 408 大题里通常怎么出？")
+            case .DS:
+                prompts.append("「\(primary)」的复杂度和常见代码模板是什么？")
+            case .CO:
+                prompts.append("「\(primary)」的位数推导和计算公式怎么记？")
+            case .GENERAL:
+                prompts.append("举一个具体例子帮我理解「\(primary)」")
+            }
+        }
+
+        prompts.append("「\(primary)」在 408 真题里有哪些易错坑？")
+        return prompts
     }
 }
 
@@ -1252,17 +1332,16 @@ private struct SwipeableReviewDeckCard: View {
         let card = isActive ? frontCard : nextCard
         let rounded = isActive && activeSwipe && !reduceMotion
         let progress = min(1, abs(dragOffsetX) / max(commitThreshold, screenWidth * 0.7))
-        let liftProgress = min(1, abs(dragOffsetX) / 48)
         let standbyReady = standbyLoadState == .ready
         let standbyIsVisible = activeSwipe && nextCard != nil && standbyReady
         let slotReady = isSlotReady(slot, documentId: card?.documentId)
         let surfaceColor = colorScheme == .dark
             ? MonolithPalette.graphiteCanvas
             : Color(red: 0.965, green: 0.969, blue: 0.976)
-        let scale = isActive ? 1 - 0.055 * liftProgress : 0.945 + 0.055 * progress
+        let scale: CGFloat = isActive ? 1.0 : 0.96 + 0.04 * progress
         let opacity = isActive
             ? (reduceMotion && isFlyingOut ? 0.0 : 1.0)
-            : (standbyIsVisible ? (reduceMotion ? 1.0 : 0.38 + 0.62 * progress) : 0.0)
+            : (standbyIsVisible ? (reduceMotion ? 1.0 : 0.45 + 0.55 * progress) : 0.0)
 
         return ReviewHtmlWebView(
             documentId: card?.documentId,
@@ -1306,7 +1385,6 @@ private struct SwipeableReviewDeckCard: View {
             }
         }
         .scaleEffect(reduceMotion ? 1 : scale)
-        .rotationEffect(.degrees(isActive && !reduceMotion ? 5.5 * Double(min(max(dragOffsetX / 170, -1), 1)) : 0))
         .offset(x: isActive && !reduceMotion ? dragOffsetX : 0)
         .opacity(opacity)
         .animation(.easeOut(duration: 0.12), value: standbyReady)
