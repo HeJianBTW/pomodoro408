@@ -410,6 +410,7 @@ struct ReviewTabBarGeometry: UIViewRepresentable {
         private var displayLink: CADisplayLink?
         private var lastPlacement: ReviewTabBarPlacement?
         private var lastSubViewOpacities: [ObjectIdentifier: Float] = [:]
+        private var lastSubViewMaxX: [ObjectIdentifier: CGFloat] = [:]
         private var fadingOutViews: Set<ObjectIdentifier> = []
 
         override func didMoveToWindow() {
@@ -426,6 +427,7 @@ struct ReviewTabBarGeometry: UIViewRepresentable {
             displayLink?.invalidate()
             displayLink = nil
             lastSubViewOpacities.removeAll()
+            lastSubViewMaxX.removeAll()
             fadingOutViews.removeAll()
         }
 
@@ -462,6 +464,7 @@ struct ReviewTabBarGeometry: UIViewRepresentable {
             // 2. Also inspect the presentation frame so a continuous platter shrink triggers
             //    the moment the right side beneath the button clears.
             var nextOpacities: [ObjectIdentifier: Float] = [:]
+            var nextMaxX: [ObjectIdentifier: CGFloat] = [:]
             var nextFadingOut: Set<ObjectIdentifier> = []
             let buttonLeft = bounds.maxX - trailingInset - buttonDiameter
             var visibleControls: [(view: UIView, frame: CGRect, isCompactLeft: Bool)] = []
@@ -492,30 +495,42 @@ struct ReviewTabBarGeometry: UIViewRepresentable {
                 let modelFrame = view.convert(view.bounds, to: self)
                 guard modelFrame.width >= 36, modelFrame.height >= 36 else { continue }
 
+                let presFrame: CGRect? = {
+                    guard let presInBar = view.layer.presentation()?.frame, !presInBar.isEmpty else { return nil }
+                    return tabBar.convert(presInBar, to: self)
+                }()
+                let currentMaxX = presFrame?.maxX ?? modelFrame.maxX
+                let prevMaxX = lastSubViewMaxX[id] ?? currentMaxX
+                nextMaxX[id] = currentMaxX
+
+                let isExpandingRight = currentMaxX > prevMaxX + 0.5
                 let modelIsCompactLeft = modelFrame.width <= modelFrame.height * 1.6
                     && modelFrame.maxX <= buttonLeft - 12
-                // Require visible presentation opacity only for compact-left candidates so an
-                // expanding wide pill (modelAlpha == 1 at t=0) lifts the FAB on frame 0 with zero overlap.
+
+                // Require visible presentation opacity for compact-left candidates,
+                // while allowing an expanding wide pill (modelAlpha == 1 at t=0) through immediately.
                 if modelIsCompactLeft && presAlpha <= 0.01 {
                     continue
                 }
 
                 let effectiveFrame: CGRect
-                if !modelIsCompactLeft && modelFrame.maxX > buttonLeft - 12 {
-                    // Expanding or expanded wide pill: use model frame immediately so FAB rises ahead of it.
-                    effectiveFrame = modelFrame
-                } else if let presFrameInBar = view.layer.presentation()?.frame, !presFrameInBar.isEmpty {
-                    let presFrame = tabBar.convert(presFrameInBar, to: self)
-                    effectiveFrame = presFrame.maxX < modelFrame.maxX ? presFrame : modelFrame
+                if isExpandingRight {
+                    // Expanding back rightward: immediately report the wide target frame so FAB lifts on frame 0.
+                    effectiveFrame = modelFrame.maxX >= currentMaxX ? modelFrame : (presFrame ?? modelFrame)
+                } else if let presFrame, presFrame.maxX < modelFrame.maxX {
+                    // Shrinking leftward: track presentation frame directly so FAB drops the instant the right side clears.
+                    effectiveFrame = presFrame
                 } else {
                     effectiveFrame = modelFrame
                 }
-                let isCompactLeft = effectiveFrame.width <= effectiveFrame.height * 1.6
+
+                let isCompactLeft = !isExpandingRight
                     && effectiveFrame.maxX <= buttonLeft - 12
                 visibleControls.append((view, effectiveFrame, isCompactLeft))
             }
 
             lastSubViewOpacities = nextOpacities
+            lastSubViewMaxX = nextMaxX
             fadingOutViews = nextFadingOut
 
             // Only pick a compact left control when no full-width tab bar pill remains solidly visible.

@@ -270,3 +270,8 @@
 - 用户指出失败通知；核对 run 47680204155 确认 GitHub Xcode 26.6 在 ReviewTabView.swift:662 报乘法运算符类型歧义。此前本机 Release 编译通过不代表 GitHub 编译通过，latest 资产仍停在 7ba5c93。
 - 将复习卡旋转比例显式转为 Double，与 Angle.degrees 参数一致。本机 iphoneos Release 重新编译通过，git diff --check 通过；推送后等待 GitHub 实际构建与发布结果。
 - GitHub run 47681224945 实际 success，用时 2m37s；Release IPA 构建、打包与 latest 发布全部通过。latest 已更新到 07413bf，资产 SHA256 a7b3f42eaf538f9c30b67d17e26002881494b0c7dfa9ec85fff6cb1e8ac66009。
+
+### 2026-12-08 提问按钮下落恢复
+- [x] 继续中断的底栏几何检测修复：收起时读取 presentation 位置，展开时按运动方向提前上移。
+- [x] 去掉下落判定的宽高比限制，右侧留出按钮与12pt间距后即可下落；保留减弱动态效果和展开避让。
+- [x] Core 35项、App 13项通过；Simulator Debug编译并安装成功，git diff --check通过。已启动模拟器，但尚无逐帧录屏数据证明下落时延或展开全程无重叠；需实机/模拟器手感确认。
