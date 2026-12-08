@@ -64,6 +64,13 @@ struct ReviewTabView: View {
     )
     private var allCards: [LocalReviewCard]
 
+    @Query(
+        filter: #Predicate<LocalStudySession> { $0.deletedAt == nil },
+        sort: \LocalStudySession.startedAt,
+        order: .reverse
+    )
+    private var allSessions: [LocalStudySession]
+
     @State private var segment: ReviewSegment = .pending
     @State private var deferredOrderIds: [String] = []
     @State private var undoStack: [ReviewUndoAction] = []
@@ -135,7 +142,6 @@ struct ReviewTabView: View {
                 pendingDeckArea(partitions: partitions, topInset: headerClearance)
             } else {
                 reviewedListArea(reviewed: partitions.reviewed, topInset: 46)
-                    .padding(.horizontal, 12)
             }
 
             // Subtle top fade so status bar clock/icons stay legible as content glides behind the Dynamic Island.
@@ -401,40 +407,92 @@ struct ReviewTabView: View {
     }
 
     private func reviewedListArea(reviewed: [LocalReviewCard], topInset: CGFloat) -> some View {
-        ScrollView {
+        let sessionsById = Dictionary(uniqueKeysWithValues: allSessions.map { ($0.id, $0) })
+        let tz = TimeZone.current
+        var buckets: [String: [LocalReviewCard]] = [:]
+        for card in reviewed {
+            let day = reviewedDayKey(for: card, sessionsById: sessionsById, timeZone: tz)
+            buckets[day, default: []].append(card)
+        }
+        let dayGroups = buckets.keys.sorted(by: >).map { (day: $0, cards: buckets[$0] ?? []) }
+
+        return ScrollView {
             if reviewed.isEmpty {
                 emptyStateCard(
                     icon: "tray",
                     title: "还没有已复习的卡片",
                     subtitle: "在「待复习」里看完后向右滑，卡片会归档到这里。"
                 )
+                .padding(.horizontal, 12)
                 .padding(.top, topInset + 40)
             } else {
-                LazyVStack(spacing: 10) {
-                    ForEach(reviewed, id: \.id) { card in
-                        reviewedRow(card)
+                LazyVStack(alignment: .leading, spacing: 18) {
+                    ForEach(dayGroups, id: \.day) { group in
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack {
+                                Text(group.day)
+                                    .font(.caption.weight(.semibold).monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Text("\(group.cards.count) 张")
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .padding(.horizontal, 4)
+
+                            VStack(spacing: 10) {
+                                ForEach(group.cards, id: \.id) { card in
+                                    reviewedRow(card, session: card.sourceSessionId.flatMap { sessionsById[$0] })
+                                }
+                            }
+                        }
                     }
                 }
-                .padding(.top, topInset + 4)
-                .padding(.bottom, 24)
+                .padding(.horizontal, 12)
+                .padding(.top, topInset + 8)
+                .padding(.bottom, 28)
             }
         }
     }
 
-    private func reviewedRow(_ card: LocalReviewCard) -> some View {
-        let subject = card.subject.displayNameZh
-        let dateStr = String(UtcTimestamp.formatUtcToLocalDateTime(card.updatedAt).prefix(16))
-        let accent = MonolithPalette.accent(for: colorScheme)
+    private func reviewedDayKey(
+        for card: LocalReviewCard,
+        sessionsById: [String: LocalStudySession],
+        timeZone: TimeZone
+    ) -> String {
+        let timestamp = card.sourceSessionId.flatMap { sessionsById[$0]?.startedAt }
+            ?? card.lastReviewedAt
+            ?? card.updatedAt
+        if let date = try? UtcTimestamp.parse(timestamp) {
+            return UtcTimestamp.localCalendarDateString(date, timeZone: timeZone)
+        }
+        return String(timestamp.prefix(10))
+    }
 
-        return VStack(alignment: .leading, spacing: 8) {
+    private func reviewedRow(_ card: LocalReviewCard, session: LocalStudySession?) -> some View {
+        let accent = MonolithPalette.accent(for: colorScheme)
+        let displayTitle = ReviewCardContentParser.displayTitle(for: card)
+        let timeLabel: String = {
+            if let session {
+                let startHHmm = UtcTimestamp.formatUtcToLocalTime(session.startedAt)
+                let endHHmm = UtcTimestamp.formatUtcToLocalTime(session.endedAt)
+                let dur = MonolithDurationFormatter.compactChinese(seconds: session.actualSeconds)
+                return "\(startHHmm) – \(endHHmm) · \(dur)"
+            }
+            let ts = card.lastReviewedAt ?? card.updatedAt
+            return "复习于 \(UtcTimestamp.formatUtcToLocalTime(ts))"
+        }()
+
+        return VStack(alignment: .leading, spacing: 9) {
             HStack(alignment: .top, spacing: 8) {
-                Text(card.title)
+                Text(displayTitle)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.primary)
                     .lineLimit(2)
+                    .multilineTextAlignment(.leading)
                 Spacer(minLength: 8)
                 Text("✓ \(max(1, card.reviewCount)) 次")
-                    .font(.caption2.weight(.semibold))
+                    .font(.caption2.weight(.semibold).monospacedDigit())
                     .foregroundStyle(Color(red: 110.0 / 255.0, green: 196.0 / 255.0, blue: 156.0 / 255.0))
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
@@ -443,12 +501,21 @@ struct ReviewTabView: View {
                     )
             }
 
-            HStack(spacing: 6) {
-                Text("\(subject) · \(dateStr)")
+            HStack(spacing: 8) {
+                Text(card.subject.shortNameZh)
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(accent)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(accent.opacity(colorScheme == .dark ? 0.14 : 0.11), in: Capsule())
+
+                Text(timeLabel)
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
-                Spacer(minLength: 8)
+
+                Spacer(minLength: 6)
+
                 Button("放回重刷") {
                     deferredOrderIds.removeAll { $0 == card.id }
                     coordinator.resetReviewCard(card)
@@ -544,13 +611,13 @@ private struct ReviewQaFloatingButton: View {
                         .frame(width: diameter, height: diameter)
                         .contentShape(Circle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(MonolithPressButtonStyle())
                 .monolithGlassCircle(interactive: true)
                 .modifier(QaFabTransitionSource(namespace: namespace, reduceMotion: reduceMotion))
                 .accessibilityLabel("针对当前卡片提问")
                 .opacity((1 - progress) * placementOpacity)
                 .scaleEffect(reduceMotion ? 1 : 1 - 0.18 * progress)
-                .allowsHitTesting(progress == 0 && placementOpacity > 0)
+                .allowsHitTesting(progress < 0.15 && placementOpacity > 0.5)
                 .accessibilityHidden(progress >= 1 || placementOpacity == 0)
                 .padding(.trailing, trailingInset)
                 .padding(.bottom, placement?.bottomInset ?? (safeAreaBottom + 12))
@@ -609,6 +676,85 @@ private struct QaFabTransitionSource: ViewModifier {
     }
 }
 
+private enum ReviewCardContentParser {
+    static func extractHeadings(from html: String?) -> [String] {
+        guard let html, !html.isEmpty else { return [] }
+        let pattern = #"(?is)<h([1-3])\b[^>]*>(.*?)</h\1>"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        let ns = html as NSString
+        let matches = regex.matches(in: html, range: NSRange(location: 0, length: ns.length))
+        var results: [String] = []
+        var seen = Set<String>()
+        for match in matches {
+            guard match.numberOfRanges >= 3 else { continue }
+            var text = ns.substring(with: match.range(at: 2))
+            text = text.replacingOccurrences(of: #"<[^>]+>"#, with: "", options: .regularExpression)
+            text = text.replacingOccurrences(of: "&nbsp;", with: " ")
+                .replacingOccurrences(of: "&amp;", with: "&")
+                .replacingOccurrences(of: "&lt;", with: "<")
+                .replacingOccurrences(of: "&gt;", with: ">")
+            text = text.replacingOccurrences(of: #"^\s*(?:0?\d+[\.、\s]+)"#, with: "", options: .regularExpression)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if text.count >= 2, seen.insert(text).inserted {
+                results.append(text)
+            }
+            if results.count >= 5 { break }
+        }
+        return results
+    }
+
+    static func displayTitle(for card: LocalReviewCard) -> String {
+        if let h1 = extractHeadings(from: card.reviewHtml).first, !h1.isEmpty {
+            return h1
+        }
+        return card.title
+    }
+
+    static func compactTopic(_ raw: String, maxChars: Int = 18) -> String {
+        let cleaned = raw.components(separatedBy: CharacterSet(charactersIn: "：:—–|")).first?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? raw
+        if cleaned.count <= maxChars { return cleaned }
+        return String(cleaned.prefix(maxChars)) + "…"
+    }
+
+    static func buildQuickPrompts(for card: LocalReviewCard, headings: [String]) -> [String] {
+        let primary = compactTopic(headings.first ?? card.title)
+        let secondary = headings.dropFirst().first.map { compactTopic($0) }
+
+        var prompts: [String] = []
+
+        if primary.localizedCaseInsensitiveContains("vs")
+            || primary.contains("与")
+            || primary.contains("对比")
+            || primary.contains("区别")
+            || primary.contains("、") {
+            prompts.append("「\(primary)」的核心区别和判断标准是什么？")
+        } else {
+            prompts.append("用一句话讲清「\(primary)」的核心原理")
+        }
+
+        if let secondary, secondary != primary {
+            prompts.append("结合例子展开讲讲「\(secondary)」")
+        } else {
+            switch card.subject {
+            case .CN:
+                prompts.append("「\(primary)」涉及的协议流程或计算题怎么解？")
+            case .OS:
+                prompts.append("「\(primary)」在 408 大题里通常怎么出？")
+            case .DS:
+                prompts.append("「\(primary)」的复杂度和常见代码模板是什么？")
+            case .CO:
+                prompts.append("「\(primary)」的位数推导和计算公式怎么记？")
+            case .GENERAL:
+                prompts.append("举一个具体例子帮我理解「\(primary)」")
+            }
+        }
+
+        prompts.append("「\(primary)」在 408 真题里有哪些易错坑？")
+        return prompts
+    }
+}
+
 private struct ReviewCardQaSheet: View {
     @Environment(AppCoordinator.self) private var coordinator
     @Environment(\.dismiss) private var dismiss
@@ -617,6 +763,8 @@ private struct ReviewCardQaSheet: View {
 
     let card: LocalReviewCard
     @Binding var messages: [AppCoordinator.CardQaMessage]
+    private let displayCardTitle: String
+    private let quickPrompts: [String]
 
     @State private var draft = ""
     @State private var isLoading = false
@@ -624,19 +772,12 @@ private struct ReviewCardQaSheet: View {
     @State private var activeStreamTask: Task<Void, Never>?
     @FocusState private var isInputFocused: Bool
 
-    private var extractedHeadings: [String] {
-        Self.extractHeadings(from: card.reviewHtml)
-    }
-
-    private var displayCardTitle: String {
-        if let h1 = extractedHeadings.first, !h1.isEmpty {
-            return h1
-        }
-        return card.title
-    }
-
-    private var quickPrompts: [String] {
-        Self.buildQuickPrompts(for: card, headings: extractedHeadings)
+    init(card: LocalReviewCard, messages: Binding<[AppCoordinator.CardQaMessage]>) {
+        self.card = card
+        self._messages = messages
+        let headings = ReviewCardContentParser.extractHeadings(from: card.reviewHtml)
+        self.displayCardTitle = headings.first.flatMap { $0.isEmpty ? nil : $0 } ?? card.title
+        self.quickPrompts = ReviewCardContentParser.buildQuickPrompts(for: card, headings: headings)
     }
 
     var body: some View {
@@ -938,77 +1079,6 @@ private struct ReviewCardQaSheet: View {
             messages.removeLast()
         }
         send(question: question)
-    }
-
-    private static func extractHeadings(from html: String?) -> [String] {
-        guard let html, !html.isEmpty else { return [] }
-        let pattern = #"(?is)<h([1-3])\b[^>]*>(.*?)</h\1>"#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
-        let ns = html as NSString
-        let matches = regex.matches(in: html, range: NSRange(location: 0, length: ns.length))
-        var results: [String] = []
-        var seen = Set<String>()
-        for match in matches {
-            guard match.numberOfRanges >= 3 else { continue }
-            var text = ns.substring(with: match.range(at: 2))
-            text = text.replacingOccurrences(of: #"<[^>]+>"#, with: "", options: .regularExpression)
-            text = text.replacingOccurrences(of: "&nbsp;", with: " ")
-                .replacingOccurrences(of: "&amp;", with: "&")
-                .replacingOccurrences(of: "&lt;", with: "<")
-                .replacingOccurrences(of: "&gt;", with: ">")
-            // Strip leading section numbering like "01 " or "1. "
-            text = text.replacingOccurrences(of: #"^\s*(?:0?\d+[\.、\s]+)"#, with: "", options: .regularExpression)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            if text.count >= 2, seen.insert(text).inserted {
-                results.append(text)
-            }
-            if results.count >= 5 { break }
-        }
-        return results
-    }
-
-    private static func compactTopic(_ raw: String, maxChars: Int = 18) -> String {
-        let cleaned = raw.components(separatedBy: CharacterSet(charactersIn: "：:—–|")).first?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? raw
-        if cleaned.count <= maxChars { return cleaned }
-        return String(cleaned.prefix(maxChars)) + "…"
-    }
-
-    private static func buildQuickPrompts(for card: LocalReviewCard, headings: [String]) -> [String] {
-        let primary = compactTopic(headings.first ?? card.title)
-        let secondary = headings.dropFirst().first.map { compactTopic($0) }
-
-        var prompts: [String] = []
-
-        if primary.localizedCaseInsensitiveContains("vs")
-            || primary.contains("与")
-            || primary.contains("对比")
-            || primary.contains("区别")
-            || primary.contains("、") {
-            prompts.append("「\(primary)」的核心区别和判断标准是什么？")
-        } else {
-            prompts.append("用一句话讲清「\(primary)」的核心原理")
-        }
-
-        if let secondary, secondary != primary {
-            prompts.append("结合例子展开讲讲「\(secondary)」")
-        } else {
-            switch card.subject {
-            case .CN:
-                prompts.append("「\(primary)」涉及的协议流程或计算题怎么解？")
-            case .OS:
-                prompts.append("「\(primary)」在 408 大题里通常怎么出？")
-            case .DS:
-                prompts.append("「\(primary)」的复杂度和常见代码模板是什么？")
-            case .CO:
-                prompts.append("「\(primary)」的位数推导和计算公式怎么记？")
-            case .GENERAL:
-                prompts.append("举一个具体例子帮我理解「\(primary)」")
-            }
-        }
-
-        prompts.append("「\(primary)」在 408 真题里有哪些易错坑？")
-        return prompts
     }
 }
 

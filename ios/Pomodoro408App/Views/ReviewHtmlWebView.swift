@@ -25,7 +25,7 @@ struct ReviewHtmlWebView: UIViewRepresentable {
 
     /// Content-addressed document identifier: reloads deterministically on any 1-byte HTML edit
     /// without spuriously reloading/jumping to top when sync metadata (syncSeq/updatedAt) changes.
-    static func documentId(contentId: String, html: String) -> String {
+    nonisolated static func documentId(contentId: String, html: String) -> String {
         var hash: UInt64 = 0xcbf29ce484222325
         for byte in html.utf8 {
             hash ^= UInt64(byte)
@@ -77,6 +77,10 @@ struct ReviewHtmlWebView: UIViewRepresentable {
         }
         if webView.scrollView.isScrollEnabled != isScrollEnabled {
             webView.scrollView.isScrollEnabled = isScrollEnabled
+            webView.scrollView.showsVerticalScrollIndicator = isScrollEnabled
+            if !isScrollEnabled {
+                webView.scrollView.setContentOffset(webView.scrollView.contentOffset, animated: false)
+            }
         }
 
         if coordinator.wasActive && !isActive {

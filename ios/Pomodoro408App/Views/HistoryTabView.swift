@@ -18,6 +18,9 @@ struct HistoryTabView: View {
     @State private var showManualSheet = false
     @State private var editingSession: LocalStudySession?
     @State private var errorMessage: String?
+    @State private var selectedDay: String?
+    @State private var calendarAnchorDate: Date = Date()
+    @State private var isMonthExpanded = false
 
     private var groupedByDate: [(date: String, totalSeconds: Int, items: [LocalStudySession])] {
         let tz = TimeZone.current
@@ -39,12 +42,15 @@ struct HistoryTabView: View {
     }
 
     var body: some View {
-        let groups = groupedByDate
+        let allGroups = groupedByDate
+        let activeDays = Set(allGroups.map(\.date))
+        let groups = selectedDay.map { day in allGroups.filter { $0.date == day } } ?? allGroups
+
         NavigationStack {
             ZStack {
                 MonolithCanvasBackground()
 
-                if groups.isEmpty {
+                if allGroups.isEmpty {
                     ContentUnavailableView(
                         "暂无记录",
                         systemImage: "stopwatch",
@@ -53,6 +59,14 @@ struct HistoryTabView: View {
                 } else {
                     ScrollView(showsIndicators: false) {
                         LazyVStack(alignment: .leading, spacing: 18) {
+                            HistoryCalendarStrip(
+                                anchorDate: $calendarAnchorDate,
+                                selectedDay: $selectedDay,
+                                isMonthExpanded: $isMonthExpanded,
+                                activeDays: activeDays,
+                                reduceMotion: reduceMotion
+                            )
+
                             if let errorMessage {
                                 Text(errorMessage)
                                     .font(.footnote)
@@ -60,6 +74,24 @@ struct HistoryTabView: View {
                                     .padding(12)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     .monolithGlassCard(cornerRadius: 16)
+                            }
+
+                            if groups.isEmpty, let selectedDay {
+                                VStack(spacing: 8) {
+                                    Text("\(selectedDay) 暂无专注记录")
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
+                                    Button("查看全部记录") {
+                                        withAnimation(MonolithMotion.layoutReorder(reduceMotion: reduceMotion)) {
+                                            self.selectedDay = nil
+                                        }
+                                    }
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(MonolithPalette.accent(for: colorScheme))
+                                    .buttonStyle(.plain)
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 36)
                             }
 
                             ForEach(groups, id: \.date) { group in
@@ -434,6 +466,185 @@ private struct EditSessionSheet: View {
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+private struct HistoryCalendarStrip: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    @Binding var anchorDate: Date
+    @Binding var selectedDay: String?
+    @Binding var isMonthExpanded: Bool
+    let activeDays: Set<String>
+    let reduceMotion: Bool
+
+    private let weekdays = ["一", "二", "三", "四", "五", "六", "日"]
+    private let columns = Array(repeating: GridItem(.flexible(), spacing: 4), count: 7)
+
+    private var calendar: Calendar {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = .current
+        cal.firstWeekday = 2 // Monday
+        return cal
+    }
+
+    private var todayKey: String {
+        UtcTimestamp.localCalendarDateString(Date(), timeZone: .current)
+    }
+
+    private var monthTitle: String {
+        let comps = calendar.dateComponents([.year, .month], from: anchorDate)
+        return "\(comps.year ?? 2026)年\(comps.month ?? 1)月"
+    }
+
+    private struct DayCell: Identifiable {
+        let id: String
+        let date: Date?
+        let dayKey: String?
+        let dayNumber: Int?
+    }
+
+    private var cells: [DayCell] {
+        let tz = TimeZone.current
+        if !isMonthExpanded {
+            guard let weekInterval = calendar.dateInterval(of: .weekOfYear, for: anchorDate) else { return [] }
+            return (0..<7).compactMap { offset in
+                guard let d = calendar.date(byAdding: .day, value: offset, to: weekInterval.start) else { return nil }
+                let key = UtcTimestamp.localCalendarDateString(d, timeZone: tz)
+                let num = calendar.component(.day, from: d)
+                return DayCell(id: key, date: d, dayKey: key, dayNumber: num)
+            }
+        } else {
+            guard let monthInterval = calendar.dateInterval(of: .month, for: anchorDate),
+                  let dayRange = calendar.range(of: .day, in: .month, for: anchorDate) else { return [] }
+            let firstWeekday = calendar.component(.weekday, from: monthInterval.start)
+            // Monday = 2 -> leading blanks 0; Sunday = 1 -> leading blanks 6
+            let leadingBlanks = (firstWeekday + 5) % 7
+            var list: [DayCell] = (0..<leadingBlanks).map { DayCell(id: "blank-\($0)", date: nil, dayKey: nil, dayNumber: nil) }
+            for day in dayRange {
+                if let d = calendar.date(byAdding: .day, value: day - 1, to: monthInterval.start) {
+                    let key = UtcTimestamp.localCalendarDateString(d, timeZone: tz)
+                    list.append(DayCell(id: key, date: d, dayKey: key, dayNumber: day))
+                }
+            }
+            return list
+        }
+    }
+
+    var body: some View {
+        let accent = MonolithPalette.accent(for: colorScheme)
+
+        VStack(spacing: 10) {
+            HStack(spacing: 10) {
+                Text(monthTitle)
+                    .font(.subheadline.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(.primary)
+
+                HStack(spacing: 4) {
+                    Button { stepCalendar(-1) } label: {
+                        Image(systemName: "chevron.left")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 26, height: 26)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
+                    Button { stepCalendar(1) } label: {
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 26, height: 26)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Spacer(minLength: 4)
+
+                if selectedDay != nil {
+                    Button("全部") {
+                        withAnimation(MonolithMotion.layoutReorder(reduceMotion: reduceMotion)) {
+                            selectedDay = nil
+                        }
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(accent)
+                    .buttonStyle(.plain)
+                }
+
+                Button(isMonthExpanded ? "收起" : "月历") {
+                    withAnimation(reduceMotion ? .easeInOut(duration: 0.15) : .spring(response: 0.30, dampingFraction: 0.90)) {
+                        isMonthExpanded.toggle()
+                    }
+                }
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.secondary)
+                .buttonStyle(.plain)
+            }
+
+            LazyVGrid(columns: columns, spacing: 6) {
+                ForEach(weekdays, id: \.self) { label in
+                    Text(label)
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                        .frame(maxWidth: .infinity)
+                }
+
+                ForEach(cells) { cell in
+                    if let key = cell.dayKey, let num = cell.dayNumber {
+                        let isSelected = selectedDay == key
+                        let isToday = todayKey == key
+                        let hasRecords = activeDays.contains(key)
+
+                        Button {
+                            withAnimation(MonolithMotion.layoutReorder(reduceMotion: reduceMotion)) {
+                                selectedDay = isSelected ? nil : key
+                            }
+                        } label: {
+                            VStack(spacing: 3) {
+                                Text("\(num)")
+                                    .font(.caption.weight(isSelected || isToday ? .semibold : .regular).monospacedDigit())
+                                    .foregroundStyle(
+                                        isSelected
+                                            ? (colorScheme == .dark ? MonolithPalette.graphiteCanvas : .white)
+                                            : (isToday ? accent : (hasRecords ? .primary : .secondary))
+                                    )
+                                    .frame(width: 30, height: 30)
+                                    .background {
+                                        if isSelected {
+                                            Circle().fill(accent)
+                                        } else if isToday {
+                                            Circle().fill(accent.opacity(colorScheme == .dark ? 0.16 : 0.12))
+                                        }
+                                    }
+
+                                Circle()
+                                    .fill(hasRecords ? (isSelected ? accent : accent.opacity(0.75)) : .clear)
+                                    .frame(width: 4, height: 4)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    } else {
+                        Color.clear.frame(height: 37)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .monolithGlassCard(cornerRadius: 20)
+    }
+
+    private func stepCalendar(_ delta: Int) {
+        let component: Calendar.Component = isMonthExpanded ? .month : .weekOfYear
+        if let next = calendar.date(byAdding: component, value: delta, to: anchorDate) {
+            withAnimation(reduceMotion ? .easeInOut(duration: 0.15) : .spring(response: 0.28, dampingFraction: 0.88)) {
+                anchorDate = next
             }
         }
     }
