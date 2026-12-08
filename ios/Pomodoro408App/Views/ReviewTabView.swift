@@ -810,16 +810,22 @@ private struct ReviewCardQaSheet: View {
     @Environment(AppCoordinator.self) private var coordinator
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.displayScale) private var displayScale
 
     let card: LocalReviewCard
     @Binding var messages: [AppCoordinator.CardQaMessage]
     private let displayCardTitle: String
-    private let quickPrompts: [String]
+    private let cardCacheKey: String
 
+    @State private var suggestedQuestions: [String]
+    @State private var isAiSuggested = false
+    @State private var isLoadingSuggestions = false
     @State private var draft = ""
     @State private var isLoading = false
+    @State private var streamingContent = ""
     @State private var errorMessage: String?
+    @State private var copiedMessageId: UUID?
     @State private var activeStreamTask: Task<Void, Never>?
     @FocusState private var isInputFocused: Bool
 
@@ -828,21 +834,23 @@ private struct ReviewCardQaSheet: View {
         self._messages = messages
         let headings = ReviewCardContentParser.headings(for: card)
         self.displayCardTitle = headings.first.flatMap { $0.isEmpty ? nil : $0 } ?? card.title
-        self.quickPrompts = ReviewCardContentParser.buildQuickPrompts(for: card, headings: headings)
+        self.cardCacheKey = ReviewHtmlWebView.documentId(contentId: card.id, html: card.reviewHtml ?? card.rawNote ?? card.title)
+        let fallback = ReviewCardContentParser.buildQuickPrompts(for: card, headings: headings)
+        self._suggestedQuestions = State(initialValue: fallback)
     }
 
     var body: some View {
         let accent = MonolithPalette.accent(for: colorScheme)
-        let canvas = colorScheme == .dark ? MonolithPalette.graphiteCanvas : Color(uiColor: .systemBackground)
+        let canvas = colorScheme == .dark ? MonolithPalette.graphiteCanvas : Color(uiColor: .systemGroupedBackground)
 
         NavigationStack {
             VStack(spacing: 0) {
                 ScrollViewReader { proxy in
                     ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 16) {
-                            cardContextBanner
+                        VStack(alignment: .leading, spacing: 18) {
+                            cardContextBanner(accent: accent)
 
-                            if messages.isEmpty {
+                            if messages.isEmpty && !isLoading {
                                 quickPromptsSection(accent: accent)
                             } else {
                                 ForEach(messages) { msg in
@@ -851,66 +859,38 @@ private struct ReviewCardQaSheet: View {
                                 }
                             }
 
-                            if isLoading && (messages.last?.role != "assistant" || messages.last?.content.isEmpty == true) {
-                                HStack(spacing: 8) {
-                                    ProgressView()
-                                        .controlSize(.small)
-                                    Text("DeepSeek 思考中…")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                                .padding(.top, 4)
-                                .id("qa-loading")
+                            if isLoading {
+                                streamingRow(accent: accent)
+                                    .id("qa-streaming")
                             }
 
                             if let errorMessage {
-                                HStack(spacing: 10) {
-                                    Text(errorMessage)
-                                        .font(.caption)
-                                        .foregroundStyle(.red)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-
-                                    if let lastUser = messages.last(where: { $0.role == "user" }) {
-                                        Button("重试") {
-                                            retryQuestion(lastUser.content)
-                                        }
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(accent)
-                                        .buttonStyle(.plain)
-                                    }
-                                }
-                                .padding(12)
-                                .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                .id("qa-error")
+                                errorBanner(errorMessage, accent: accent)
+                                    .id("qa-error")
                             }
+
+                            Color.clear
+                                .frame(height: 1)
+                                .id("qa-bottom")
                         }
                         .padding(.horizontal, 16)
                         .padding(.top, 12)
                         .padding(.bottom, 20)
                     }
                     .scrollDismissesKeyboard(.interactively)
-                    .onChange(of: messages.last?.content) { _, _ in
-                        if let lastId = messages.last?.id {
-                            proxy.scrollTo(lastId, anchor: .bottom)
-                        }
-                    }
                     .onChange(of: messages.count) { _, _ in
-                        if let lastId = messages.last?.id {
-                            withAnimation(.easeOut(duration: 0.2)) {
-                                proxy.scrollTo(lastId, anchor: .bottom)
-                            }
+                        withAnimation(reduceMotion ? .none : .easeOut(duration: 0.22)) {
+                            proxy.scrollTo("qa-bottom", anchor: .bottom)
                         }
                     }
                     .onChange(of: isLoading) { _, loading in
                         if loading {
-                            withAnimation(.easeOut(duration: 0.2)) {
-                                proxy.scrollTo("qa-loading", anchor: .bottom)
+                            withAnimation(reduceMotion ? .none : .easeOut(duration: 0.22)) {
+                                proxy.scrollTo("qa-bottom", anchor: .bottom)
                             }
                         }
                     }
                 }
-
-                Divider().opacity(0.35)
 
                 composerBar(accent: accent)
             }
@@ -921,8 +901,10 @@ private struct ReviewCardQaSheet: View {
                 ToolbarItem(placement: .topBarLeading) {
                     if !messages.isEmpty && !isLoading {
                         Button("清空") {
-                            messages.removeAll()
-                            errorMessage = nil
+                            withAnimation(reduceMotion ? .none : .easeInOut(duration: 0.18)) {
+                                messages.removeAll()
+                                errorMessage = nil
+                            }
                         }
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
@@ -940,56 +922,155 @@ private struct ReviewCardQaSheet: View {
         }
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
+        .task(id: cardCacheKey) {
+            await loadSuggestedQuestions()
+        }
         .onDisappear {
             activeStreamTask?.cancel()
             activeStreamTask = nil
         }
     }
 
-    private var cardContextBanner: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(card.subject.displayNameZh)
-                .font(.caption2.weight(.medium))
-                .foregroundStyle(.tertiary)
-            Text(displayCardTitle)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.primary)
-                .lineLimit(2)
+    private func loadSuggestedQuestions() async {
+        if let cached = coordinator.cachedSuggestedQuestions(for: cardCacheKey), !cached.isEmpty {
+            suggestedQuestions = cached
+            isAiSuggested = true
+            isLoadingSuggestions = false
+            return
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.bottom, 4)
+        isLoadingSuggestions = true
+        let fetched = await coordinator.fetchSuggestedQuestions(
+            cardId: card.id,
+            cacheKey: cardCacheKey,
+            title: card.title,
+            subjectRaw: card.subjectRaw,
+            content: card.reviewHtml ?? card.rawNote ?? "",
+            isSynced: card.syncState == .SYNCED
+        )
+        guard !Task.isCancelled else { return }
+        if let fetched, !fetched.isEmpty {
+            withAnimation(reduceMotion ? .none : .easeInOut(duration: 0.2)) {
+                suggestedQuestions = fetched
+                isAiSuggested = true
+            }
+        }
+        isLoadingSuggestions = false
+    }
+
+    private func cardContextBanner(accent: Color) -> some View {
+        let cardSurface = colorScheme == .dark
+            ? MonolithPalette.graphiteCard
+            : Color(uiColor: .secondarySystemGroupedBackground)
+
+        return HStack(spacing: 12) {
+            RoundedRectangle(cornerRadius: 2, style: .continuous)
+                .fill(accent)
+                .frame(width: 3, height: 34)
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Text(card.subject.shortNameZh)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(accent)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(accent.opacity(colorScheme == .dark ? 0.16 : 0.12), in: Capsule())
+
+                    Text("当前复习卡片")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                }
+
+                Text(displayCardTitle)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
+            }
+
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(cardSurface)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.06), lineWidth: 1 / displayScale)
+        )
     }
 
     private func quickPromptsSection(accent: Color) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("可以直接问当前卡片的任何细节")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+        let cardSurface = colorScheme == .dark
+            ? MonolithPalette.graphiteCard
+            : Color(uiColor: .secondarySystemGroupedBackground)
 
-            ForEach(quickPrompts, id: \.self) { prompt in
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Text("猜你想问")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+
+                if isAiSuggested {
+                    HStack(spacing: 3) {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 9, weight: .semibold))
+                        Text("AI 定制")
+                            .font(.caption2.weight(.medium))
+                    }
+                    .foregroundStyle(accent)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(accent.opacity(colorScheme == .dark ? 0.14 : 0.10), in: Capsule())
+                } else if isLoadingSuggestions {
+                    ProgressView()
+                        .controlSize(.mini)
+                    Text("定制中…")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                }
+
+                Spacer()
+            }
+            .padding(.horizontal, 2)
+
+            ForEach(Array(suggestedQuestions.enumerated()), id: \.offset) { index, prompt in
                 Button {
                     send(question: prompt)
                 } label: {
-                    HStack {
+                    HStack(alignment: .center, spacing: 10) {
+                        Text(String(format: "%02d", index + 1))
+                            .font(.caption2.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(accent)
+                            .frame(width: 24, height: 24)
+                            .background(accent.opacity(colorScheme == .dark ? 0.14 : 0.10), in: Circle())
+
                         Text(prompt)
                             .font(.subheadline)
                             .foregroundStyle(.primary)
-                        Spacer()
+                            .multilineTextAlignment(.leading)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+
                         Image(systemName: "arrow.up.right")
                             .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(accent)
+                            .foregroundStyle(.tertiary)
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 12)
                     .background(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(colorScheme == .dark ? MonolithPalette.graphiteCard : Color(uiColor: .secondarySystemGroupedBackground))
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(cardSurface)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.06), lineWidth: 1 / displayScale)
                     )
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(MonolithPressButtonStyle())
             }
         }
-        .padding(.top, 4)
+        .padding(.top, 2)
     }
 
     @ViewBuilder
@@ -1000,57 +1081,202 @@ private struct ReviewCardQaSheet: View {
                 Text(msg.content)
                     .font(.subheadline)
                     .foregroundStyle(.primary)
-                    .padding(.horizontal, 13)
-                    .padding(.vertical, 9)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
                     .background(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .fill(accent.opacity(colorScheme == .dark ? 0.22 : 0.16))
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .fill(accent.opacity(colorScheme == .dark ? 0.22 : 0.14))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .strokeBorder(accent.opacity(colorScheme == .dark ? 0.28 : 0.20), lineWidth: 1 / displayScale)
                     )
                     .textSelection(.enabled)
             }
         } else if !msg.content.isEmpty {
-            QaMarkdownView(markdown: msg.content)
+            assistantCard(content: msg.content, messageId: msg.id, isStreaming: false, accent: accent)
+        }
+    }
+
+    private func streamingRow(accent: Color) -> some View {
+        Group {
+            if streamingContent.isEmpty {
+                HStack(spacing: 9) {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(accent)
+                    Text("DeepSeek 正在整理图文解析…")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                .background(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(colorScheme == .dark ? MonolithPalette.graphiteCard : Color(uiColor: .secondarySystemGroupedBackground))
+                )
+            } else {
+                assistantCard(content: streamingContent, messageId: nil, isStreaming: true, accent: accent)
+            }
+        }
+    }
+
+    private func assistantCard(content: String, messageId: UUID?, isStreaming: Bool, accent: Color) -> some View {
+        let surface = colorScheme == .dark
+            ? MonolithPalette.graphiteCard
+            : Color(uiColor: .secondarySystemGroupedBackground)
+
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 6) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(accent)
+
+                Text(isStreaming ? "DeepSeek · 生成中" : "DeepSeek · 图文解析")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+
+                Spacer()
+
+                if isStreaming {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .tint(accent)
+                } else if let messageId {
+                    Button {
+                        UIPasteboard.general.string = content
+                        copiedMessageId = messageId
+                        Task {
+                            try? await Task.sleep(for: .seconds(1.4))
+                            if copiedMessageId == messageId {
+                                copiedMessageId = nil
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: copiedMessageId == messageId ? "checkmark" : "doc.on.doc")
+                                .font(.system(size: 10, weight: .medium))
+                            Text(copiedMessageId == messageId ? "已复制" : "复制")
+                                .font(.caption2)
+                        }
+                        .foregroundStyle(copiedMessageId == messageId ? accent : .secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            QaMarkdownView(markdown: content, isStreaming: isStreaming)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .padding(16)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(surface)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.06), lineWidth: 1 / displayScale)
+        )
+    }
+
+    private func errorBanner(_ message: String, accent: Color) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.caption)
+                .foregroundStyle(.red)
+
+            Text(message)
+                .font(.caption)
+                .foregroundStyle(.red)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            if let lastUser = messages.last(where: { $0.role == "user" }) {
+                Button("重试") {
+                    retryQuestion(lastUser.content)
+                }
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(accent)
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(12)
+        .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
     private func composerBar(accent: Color) -> some View {
         let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         let canSend = !trimmed.isEmpty && !isLoading
+        let fieldFill = colorScheme == .dark
+            ? MonolithPalette.graphiteCard
+            : Color(uiColor: .secondarySystemGroupedBackground)
 
-        return HStack(alignment: .bottom, spacing: 8) {
-            TextField("针对这张卡片提问…", text: $draft, axis: .vertical)
-                .font(.subheadline)
-                .lineLimit(1...4)
-                .focused($isInputFocused)
-                .submitLabel(.send)
-                .onSubmit {
-                    if canSend { send(question: trimmed) }
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .background(
-                    RoundedRectangle(cornerRadius: 20, style: .continuous)
-                        .fill(colorScheme == .dark ? MonolithPalette.graphiteCard : Color(uiColor: .secondarySystemGroupedBackground))
-                )
-
-            Button {
-                if canSend { send(question: trimmed) }
-            } label: {
-                Image(systemName: "arrow.up")
-                    .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(canSend ? (colorScheme == .dark ? MonolithPalette.graphiteCanvas : .white) : .secondary)
-                    .frame(width: 36, height: 36)
+        return VStack(spacing: 0) {
+            Divider().opacity(0.28)
+            HStack(alignment: .bottom, spacing: 8) {
+                TextField("针对这张卡片提问…", text: $draft, axis: .vertical)
+                    .font(.subheadline)
+                    .lineLimit(1...4)
+                    .focused($isInputFocused)
+                    .submitLabel(.send)
+                    .onSubmit {
+                        if canSend { send(question: trimmed) }
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
                     .background(
-                        Circle().fill(canSend ? accent : Color.primary.opacity(0.08))
+                        RoundedRectangle(cornerRadius: 20, style: .continuous)
+                            .fill(fieldFill)
                     )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 20, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.09 : 0.07), lineWidth: 1 / displayScale)
+                    )
+
+                if isLoading {
+                    Button {
+                        stopStreaming()
+                    } label: {
+                        Image(systemName: "stop.fill")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(.primary)
+                            .frame(width: 36, height: 36)
+                            .background(
+                                Circle().fill(Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.10))
+                            )
+                    }
+                    .buttonStyle(MonolithPressButtonStyle())
+                    .accessibilityLabel("停止生成")
+                } else {
+                    Button {
+                        if canSend { send(question: trimmed) }
+                    } label: {
+                        Image(systemName: "arrow.up")
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundStyle(canSend ? (colorScheme == .dark ? MonolithPalette.graphiteCanvas : .white) : .secondary)
+                            .frame(width: 36, height: 36)
+                            .background(
+                                Circle().fill(canSend ? accent : Color.primary.opacity(0.08))
+                            )
+                    }
+                    .buttonStyle(MonolithPressButtonStyle())
+                    .disabled(!canSend)
+                    .accessibilityLabel("发送提问")
+                }
             }
-            .buttonStyle(.plain)
-            .disabled(!canSend)
-            .accessibilityLabel("发送提问")
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+    }
+
+    private func stopStreaming() {
+        activeStreamTask?.cancel()
+        activeStreamTask = nil
+        let partial = streamingContent.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !partial.isEmpty {
+            messages.append(.init(role: "assistant", content: streamingContent))
+        }
+        streamingContent = ""
+        isLoading = false
     }
 
     private func send(question: String) {
@@ -1058,10 +1284,9 @@ private struct ReviewCardQaSheet: View {
         guard !cleaned.isEmpty, !isLoading else { return }
         let priorHistory = messages.filter { !$0.content.isEmpty }
         messages.append(.init(role: "user", content: cleaned))
-        let assistantId = UUID()
-        messages.append(.init(id: assistantId, role: "assistant", content: ""))
         draft = ""
         errorMessage = nil
+        streamingContent = ""
         isLoading = true
 
         let cardId = card.id
@@ -1072,6 +1297,8 @@ private struct ReviewCardQaSheet: View {
 
         activeStreamTask?.cancel()
         activeStreamTask = Task {
+            var accumulated = ""
+            var lastFlush = ContinuousClock.now
             do {
                 try await coordinator.streamAskReviewCard(
                     cardId: cardId,
@@ -1082,37 +1309,40 @@ private struct ReviewCardQaSheet: View {
                     question: cleaned,
                     history: priorHistory
                 ) { delta in
-                    if let idx = messages.firstIndex(where: { $0.id == assistantId }) {
-                        messages[idx] = .init(
-                            id: assistantId,
-                            role: "assistant",
-                            content: messages[idx].content + delta
-                        )
+                    accumulated += delta
+                    let now = ContinuousClock.now
+                    // Throttle local UI updates (~15fps) and never touch parent @Binding during streaming.
+                    if streamingContent.isEmpty || (now - lastFlush) >= .milliseconds(65) {
+                        streamingContent = accumulated
+                        lastFlush = now
                     }
                 }
                 await MainActor.run {
-                    if let idx = messages.firstIndex(where: { $0.id == assistantId }),
-                       messages[idx].content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        messages.remove(at: idx)
+                    let finalAnswer = accumulated.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !finalAnswer.isEmpty {
+                        messages.append(.init(role: "assistant", content: accumulated))
                     }
+                    streamingContent = ""
                     isLoading = false
                     activeStreamTask = nil
                 }
             } catch is CancellationError {
                 await MainActor.run {
-                    if let idx = messages.firstIndex(where: { $0.id == assistantId }),
-                       messages[idx].content.isEmpty {
-                        messages.remove(at: idx)
+                    let partial = accumulated.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !partial.isEmpty {
+                        messages.append(.init(role: "assistant", content: accumulated))
                     }
+                    streamingContent = ""
                     isLoading = false
                     activeStreamTask = nil
                 }
             } catch {
                 await MainActor.run {
-                    if let idx = messages.firstIndex(where: { $0.id == assistantId }),
-                       messages[idx].content.isEmpty {
-                        messages.remove(at: idx)
+                    let partial = accumulated.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !partial.isEmpty {
+                        messages.append(.init(role: "assistant", content: accumulated))
                     }
+                    streamingContent = ""
                     errorMessage = error.localizedDescription
                     isLoading = false
                     activeStreamTask = nil
@@ -1123,9 +1353,6 @@ private struct ReviewCardQaSheet: View {
 
     private func retryQuestion(_ question: String) {
         guard !isLoading else { return }
-        if messages.last?.role == "assistant" && messages.last?.content.isEmpty == true {
-            messages.removeLast()
-        }
         if messages.last?.role == "user" {
             messages.removeLast()
         }
@@ -1135,21 +1362,32 @@ private struct ReviewCardQaSheet: View {
 
 private struct QaMarkdownView: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.displayScale) private var displayScale
     let markdown: String
+    var isStreaming = false
+
+    private enum CalloutKind {
+        case summary
+        case trap
+        case normal
+    }
 
     private enum Block {
         case heading(level: Int, text: String)
         case paragraph(String)
         case bullet(String)
         case ordered(number: String, text: String)
-        case quote(String)
-        case code(String)
+        case callout(kind: CalloutKind, text: String)
+        case diagram(title: String, content: String)
+        case code(language: String?, content: String)
+        case table(headers: [String], rows: [[String]])
         case rule
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ForEach(Array(parseBlocks().enumerated()), id: \.offset) { _, block in
+        let blocks = parseBlocks()
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
                 blockView(block)
             }
         }
@@ -1158,69 +1396,212 @@ private struct QaMarkdownView: View {
 
     @ViewBuilder
     private func blockView(_ block: Block) -> some View {
+        let accent = MonolithPalette.accent(for: colorScheme)
+
         switch block {
         case let .heading(level, text):
-            inlineText(text)
-                .font(level <= 2 ? .subheadline.weight(.bold) : .subheadline.weight(.semibold))
-                .foregroundStyle(.primary)
-                .padding(.top, 4)
+            HStack(spacing: 6) {
+                if level <= 2 {
+                    Circle()
+                        .fill(accent)
+                        .frame(width: 5, height: 5)
+                }
+                inlineText(text)
+                    .font(level <= 2 ? .subheadline.weight(.bold) : .subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+            }
+            .padding(.top, 4)
 
         case let .paragraph(text):
             inlineText(text)
                 .font(.subheadline)
-                .lineSpacing(4)
+                .lineSpacing(5)
                 .foregroundStyle(.primary)
 
         case let .bullet(text):
-            HStack(alignment: .firstTextBaseline, spacing: 7) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text("•")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(MonolithPalette.accent(for: colorScheme))
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(accent)
                 inlineText(text)
                     .font(.subheadline)
-                    .lineSpacing(4)
+                    .lineSpacing(5)
                     .foregroundStyle(.primary)
             }
 
         case let .ordered(number, text):
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 7) {
                 Text(number)
-                    .font(.subheadline.weight(.medium).monospacedDigit())
-                    .foregroundStyle(MonolithPalette.accent(for: colorScheme))
+                    .font(.caption.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(accent)
                 inlineText(text)
                     .font(.subheadline)
-                    .lineSpacing(4)
+                    .lineSpacing(5)
                     .foregroundStyle(.primary)
             }
 
-        case let .quote(text):
-            HStack(alignment: .top, spacing: 10) {
-                RoundedRectangle(cornerRadius: 1.5)
-                    .fill(MonolithPalette.accent(for: colorScheme).opacity(0.65))
-                    .frame(width: 2.5)
-                inlineText(text)
-                    .font(.subheadline)
-                    .lineSpacing(4)
-                    .foregroundStyle(.secondary)
-            }
-            .padding(.vertical, 2)
+        case let .callout(kind, text):
+            calloutView(kind: kind, text: text, accent: accent)
 
-        case let .code(code):
-            ScrollView(.horizontal, showsIndicators: false) {
-                Text(code)
-                    .font(.system(.caption, design: .monospaced))
-                    .foregroundStyle(.primary)
-                    .padding(10)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(colorScheme == .dark ? MonolithPalette.graphiteCard : Color(uiColor: .secondarySystemGroupedBackground))
-            )
+        case let .diagram(title, content):
+            diagramCard(title: title, content: content, accent: accent)
+
+        case let .code(language, content):
+            codeCard(language: language, content: content)
+
+        case let .table(headers, rows):
+            tableCard(headers: headers, rows: rows, accent: accent)
 
         case .rule:
-            Divider().opacity(0.35).padding(.vertical, 2)
+            Divider().opacity(0.32).padding(.vertical, 2)
         }
+    }
+
+    private func calloutView(kind: CalloutKind, text: String, accent: Color) -> some View {
+        let tint: Color = switch kind {
+        case .summary: accent
+        case .trap: MonolithPalette.warmAmber
+        case .normal: .secondary
+        }
+        let bgOpacity: Double = switch kind {
+        case .summary: colorScheme == .dark ? 0.13 : 0.09
+        case .trap: colorScheme == .dark ? 0.14 : 0.10
+        case .normal: colorScheme == .dark ? 0.08 : 0.05
+        }
+
+        return HStack(alignment: .top, spacing: 10) {
+            RoundedRectangle(cornerRadius: 2, style: .continuous)
+                .fill(tint)
+                .frame(width: 3)
+
+            inlineText(text)
+                .font(.subheadline)
+                .lineSpacing(5)
+                .foregroundStyle(kind == .normal ? .secondary : .primary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(tint.opacity(bgOpacity))
+        )
+    }
+
+    private func diagramCard(title: String, content: String, accent: Color) -> some View {
+        let innerSurface = colorScheme == .dark
+            ? MonolithPalette.graphiteCanvas
+            : Color(uiColor: .systemBackground)
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 5) {
+                Image(systemName: "point.3.connected.trianglepath.dotted")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(accent)
+                Text(title)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(accent)
+                Spacer()
+            }
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                Text(content)
+                    .font(.system(size: 12, weight: .medium, design: .monospaced))
+                    .lineSpacing(4)
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(innerSurface)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(accent.opacity(colorScheme == .dark ? 0.28 : 0.22), lineWidth: 1 / displayScale)
+        )
+    }
+
+    private func codeCard(language: String?, content: String) -> some View {
+        let innerSurface = colorScheme == .dark
+            ? MonolithPalette.graphiteCanvas
+            : Color(uiColor: .systemBackground)
+
+        return VStack(alignment: .leading, spacing: 6) {
+            if let language, !language.isEmpty {
+                Text(language.uppercased())
+                    .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(.tertiary)
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                Text(content)
+                    .font(.system(.caption, design: .monospaced))
+                    .lineSpacing(3)
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+        }
+        .padding(11)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(innerSurface)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.08), lineWidth: 1 / displayScale)
+        )
+    }
+
+    private func tableCard(headers: [String], rows: [[String]], accent: Color) -> some View {
+        let innerSurface = colorScheme == .dark
+            ? MonolithPalette.graphiteCanvas
+            : Color(uiColor: .systemBackground)
+        let colCount = max(headers.count, rows.map(\.count).max() ?? 0)
+
+        return ScrollView(.horizontal, showsIndicators: false) {
+            Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
+                GridRow {
+                    ForEach(0..<colCount, id: \.self) { col in
+                        inlineText(col < headers.count ? headers[col] : "")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 8)
+                            .frame(minWidth: 72, alignment: .leading)
+                    }
+                }
+                .background(accent.opacity(colorScheme == .dark ? 0.14 : 0.09))
+
+                ForEach(Array(rows.enumerated()), id: \.offset) { rowIdx, row in
+                    Divider().opacity(0.28)
+                    GridRow {
+                        ForEach(0..<colCount, id: \.self) { col in
+                            inlineText(col < row.count ? row[col] : "")
+                                .font(.caption.monospacedDigit())
+                                .lineSpacing(3)
+                                .foregroundStyle(col == 0 ? .primary : .secondary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 8)
+                                .frame(minWidth: 72, alignment: .leading)
+                        }
+                    }
+                    .background(rowIdx.isMultiple(of: 2) ? Color.clear : Color.primary.opacity(colorScheme == .dark ? 0.03 : 0.02))
+                }
+            }
+            .frame(minWidth: 260, alignment: .leading)
+        }
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(innerSurface)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.08), lineWidth: 1 / displayScale)
+        )
     }
 
     private func inlineText(_ raw: String) -> Text {
@@ -1234,12 +1615,32 @@ private struct QaMarkdownView: View {
         return Text(raw)
     }
 
+    private static func splitTableRow(_ line: String) -> [String] {
+        var trimmed = line.trimmingCharacters(in: .whitespaces)
+        if trimmed.hasPrefix("|") { trimmed.removeFirst() }
+        if trimmed.hasSuffix("|") { trimmed.removeLast() }
+        return trimmed.split(separator: "|", omittingEmptySubsequences: false)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+    }
+
+    private static func isTableSeparator(_ line: String) -> Bool {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        guard trimmed.contains("|") && trimmed.contains("-") else { return false }
+        let allowed = CharacterSet(charactersIn: "|-: ")
+        return trimmed.unicodeScalars.allSatisfy { allowed.contains($0) }
+    }
+
     private func parseBlocks() -> [Block] {
-        let lines = markdown.replacingOccurrences(of: "\r\n", with: "\n").split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        let lines = markdown
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .map(String.init)
         var blocks: [Block] = []
         var inCode = false
+        var codeLang: String?
         var codeLines: [String] = []
         var paragraphLines: [String] = []
+        var quoteLines: [String] = []
 
         func flushParagraph() {
             if !paragraphLines.isEmpty {
@@ -1248,30 +1649,95 @@ private struct QaMarkdownView: View {
             }
         }
 
-        for line in lines {
+        func flushQuote() {
+            guard !quoteLines.isEmpty else { return }
+            let joined = quoteLines.joined(separator: "\n")
+            let kind: CalloutKind
+            if joined.contains("核心结论") || joined.contains("结论") || joined.contains("一句话") {
+                kind = .summary
+            } else if joined.contains("避坑") || joined.contains("易错") || joined.contains("陷阱") || joined.contains("注意") {
+                kind = .trap
+            } else {
+                kind = .normal
+            }
+            blocks.append(.callout(kind: kind, text: joined))
+            quoteLines.removeAll()
+        }
+
+        func emitCodeBlock() {
+            let content = codeLines.joined(separator: "\n")
+            let lang = codeLang?.lowercased()
+            if lang == "diagram" || lang == "flow" || lang == "ascii" || lang == "tree" {
+                blocks.append(.diagram(title: "结构图解", content: content))
+            } else {
+                blocks.append(.code(language: codeLang, content: content))
+            }
+            codeLines.removeAll()
+            codeLang = nil
+        }
+
+        var idx = 0
+        while idx < lines.count {
+            let line = lines[idx]
             let trimmed = line.trimmingCharacters(in: .whitespaces)
+
             if trimmed.hasPrefix("```") {
                 flushParagraph()
+                flushQuote()
                 if inCode {
-                    blocks.append(.code(codeLines.joined(separator: "\n")))
-                    codeLines.removeAll()
+                    emitCodeBlock()
                     inCode = false
                 } else {
                     inCode = true
+                    let lang = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces)
+                    codeLang = lang.isEmpty ? nil : lang
                 }
+                idx += 1
                 continue
             }
             if inCode {
                 codeLines.append(line)
+                idx += 1
                 continue
             }
+
+            if trimmed.hasPrefix(">") {
+                flushParagraph()
+                let stripped = trimmed.hasPrefix("> ") ? String(trimmed.dropFirst(2)) : String(trimmed.dropFirst(1))
+                quoteLines.append(stripped)
+                idx += 1
+                continue
+            } else if !quoteLines.isEmpty {
+                flushQuote()
+            }
+
+            // Detect Markdown table: header row + separator row
+            if trimmed.contains("|"),
+               idx + 1 < lines.count,
+               Self.isTableSeparator(lines[idx + 1]) {
+                flushParagraph()
+                let headers = Self.splitTableRow(trimmed)
+                var rows: [[String]] = []
+                idx += 2
+                while idx < lines.count {
+                    let rowLine = lines[idx].trimmingCharacters(in: .whitespaces)
+                    guard !rowLine.isEmpty, rowLine.contains("|") else { break }
+                    rows.append(Self.splitTableRow(rowLine))
+                    idx += 1
+                }
+                blocks.append(.table(headers: headers, rows: rows))
+                continue
+            }
+
             if trimmed.isEmpty {
                 flushParagraph()
+                idx += 1
                 continue
             }
             if trimmed == "---" || trimmed == "***" || trimmed == "___" {
                 flushParagraph()
                 blocks.append(.rule)
+                idx += 1
                 continue
             }
             if let range = trimmed.range(of: #"^#{1,4}\s+"#, options: .regularExpression) {
@@ -1279,16 +1745,13 @@ private struct QaMarkdownView: View {
                 let hashes = trimmed[..<range.upperBound].filter { $0 == "#" }.count
                 let content = String(trimmed[range.upperBound...])
                 blocks.append(.heading(level: hashes, text: content))
-                continue
-            }
-            if trimmed.hasPrefix("> ") || trimmed == ">" {
-                flushParagraph()
-                blocks.append(.quote(String(trimmed.dropFirst(trimmed.hasPrefix("> ") ? 2 : 1))))
+                idx += 1
                 continue
             }
             if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") || trimmed.hasPrefix("• ") {
                 flushParagraph()
                 blocks.append(.bullet(String(trimmed.dropFirst(2))))
+                idx += 1
                 continue
             }
             if let range = trimmed.range(of: #"^\d+\.\s+"#, options: .regularExpression) {
@@ -1296,13 +1759,16 @@ private struct QaMarkdownView: View {
                 let prefix = String(trimmed[..<range.upperBound]).trimmingCharacters(in: .whitespaces)
                 let content = String(trimmed[range.upperBound...])
                 blocks.append(.ordered(number: prefix, text: content))
+                idx += 1
                 continue
             }
             paragraphLines.append(line)
+            idx += 1
         }
         if inCode && !codeLines.isEmpty {
-            blocks.append(.code(codeLines.joined(separator: "\n")))
+            emitCodeBlock()
         }
+        flushQuote()
         flushParagraph()
         return blocks
     }

@@ -733,6 +733,72 @@ final class AppCoordinator {
         let model: String?
     }
 
+    private struct CardQaSuggestPayload: Encodable {
+        let fallbackTitle: String
+        let fallbackSubject: String
+        let fallbackContent: String
+    }
+
+    private struct CardQaSuggestReply: Decodable {
+        let questions: [String]
+    }
+
+    private var suggestedQuestionsCache: [String: [String]] = [:]
+
+    func cachedSuggestedQuestions(for cacheKey: String) -> [String]? {
+        suggestedQuestionsCache[cacheKey]
+    }
+
+    func fetchSuggestedQuestions(
+        cardId: String,
+        cacheKey: String,
+        title: String,
+        subjectRaw: String,
+        content: String,
+        isSynced: Bool
+    ) async -> [String]? {
+        if let cached = suggestedQuestionsCache[cacheKey], !cached.isEmpty {
+            return cached
+        }
+        let normalizedBase = Self.normalizeServerURL(serverBaseURLString)
+        let token = KeychainTokenStore.loadToken().trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalizedBase.isEmpty, !token.isEmpty else { return nil }
+        guard let encodedId = cardId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
+              let url = URL(string: "\(normalizedBase)/api/v1/review-cards/\(encodedId)/suggested-questions") else {
+            return nil
+        }
+
+        let payload = CardQaSuggestPayload(
+            fallbackTitle: isSynced ? "" : title,
+            fallbackSubject: isSynced ? "" : subjectRaw,
+            fallbackContent: isSynced ? "" : String(content.prefix(4000))
+        )
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 25
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        guard let body = try? JSONEncoder().encode(payload) else { return nil }
+        request.httpBody = body
+
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode),
+              let reply = try? JSONDecoder().decode(CardQaSuggestReply.self, from: data) else {
+            return nil
+        }
+        let cleaned = reply.questions
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !cleaned.isEmpty else { return nil }
+        if suggestedQuestionsCache.count >= 128 {
+            suggestedQuestionsCache.removeAll(keepingCapacity: true)
+        }
+        suggestedQuestionsCache[cacheKey] = cleaned
+        return cleaned
+    }
+
     private struct CardQaErrorReply: Decodable {
         let message: String?
     }
