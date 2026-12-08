@@ -1,5 +1,7 @@
 package com.pomodoro408.service;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.pomodoro408.api.ApiException;
 import com.pomodoro408.api.ErrorCode;
 import com.pomodoro408.domain.ReviewCardDto;
@@ -9,6 +11,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -21,6 +24,7 @@ public class CardQaService {
     private static final int MAX_HISTORY_TURNS = 10;
     private static final int MAX_HISTORY_ITEM_CHARS = 2000;
     private static final int MAX_CARD_CONTEXT_CHARS = 6000;
+    private static final int MAX_SUGGEST_CACHE_SIZE = 256;
 
     private static final Pattern STRIP_NON_VISIBLE =
             Pattern.compile("(?is)<(head|style|script)\\b[^>]*>.*?</\\1>");
@@ -31,10 +35,13 @@ public class CardQaService {
 
     private final ReviewCardService reviewCards;
     private final DeepSeekClient deepSeek;
+    private final ObjectMapper objectMapper;
+    private final ConcurrentHashMap<String, SuggestResponse> suggestionCache = new ConcurrentHashMap<>();
 
-    public CardQaService(ReviewCardService reviewCards, DeepSeekClient deepSeek) {
+    public CardQaService(ReviewCardService reviewCards, DeepSeekClient deepSeek, ObjectMapper objectMapper) {
         this.reviewCards = reviewCards;
         this.deepSeek = deepSeek;
+        this.objectMapper = objectMapper;
     }
 
     public record HistoryItem(String role, String content) {}
@@ -47,6 +54,45 @@ public class CardQaService {
             String fallbackContent) {}
 
     public record AskResponse(String answer, String model) {}
+
+    public record SuggestRequest(
+            String fallbackTitle,
+            String fallbackSubject,
+            String fallbackContent) {}
+
+    public record SuggestResponse(List<String> questions, String model) {}
+
+    public SuggestResponse suggestQuestions(String cardId, SuggestRequest request) {
+        SuggestRequest safeReq = request == null ? new SuggestRequest(null, null, null) : request;
+        CardContext context = resolveContext(
+                cardId,
+                new AskRequest(
+                        null,
+                        null,
+                        safeReq.fallbackTitle(),
+                        safeReq.fallbackSubject(),
+                        safeReq.fallbackContent()));
+        String cacheKey = cardId + "::" + context.title().hashCode() + "::" + context.body().hashCode();
+        SuggestResponse cached = suggestionCache.get(cacheKey);
+        if (cached != null) {
+            return cached;
+        }
+
+        List<ChatMessage> messages = List.of(
+                new ChatMessage("system", buildSuggestSystemPrompt()),
+                new ChatMessage("user", buildSuggestUserPrompt(context)));
+        ChatResult result = deepSeek.complete(messages);
+        List<String> parsed = parseSuggestedQuestions(result.answer());
+        if (parsed.isEmpty()) {
+            throw new ApiException(HttpStatus.BAD_GATEWAY, ErrorCode.AI_UPSTREAM_ERROR, "未能生成有效推荐问题");
+        }
+        SuggestResponse response = new SuggestResponse(parsed, result.model());
+        if (suggestionCache.size() >= MAX_SUGGEST_CACHE_SIZE) {
+            suggestionCache.clear();
+        }
+        suggestionCache.put(cacheKey, response);
+        return response;
+    }
 
     public AskResponse ask(String cardId, AskRequest request) {
         List<ChatMessage> messages = prepareMessages(cardId, request);
@@ -179,11 +225,13 @@ public class CardQaService {
 
     private String buildSystemPrompt(CardContext ctx) {
         StringBuilder sb = new StringBuilder();
-        sb.append("你是计算机 408 考研辅导助教。用户正在复习一张知识卡片，请严格围绕当前卡片内容用简洁、准确、易懂的中文解答问题。\n");
-        sb.append("要求：\n");
-        sb.append("1. 直接切中核心，先给结论再展开原理或举例，避免冗长客套。\n");
-        sb.append("2. 涉及 408 真题高频易错点或概念辨析时，简明点出坑点。\n");
-        sb.append("3. 排版清爽，善用短段和要点列表，适合手机阅读。\n\n");
+        sb.append("你是计算机 408 考研辅导助教。用户正在手机上复习一张知识卡片，请严格围绕当前卡片内容，用简洁、准确、图文并茂的中文解答。\n");
+        sb.append("排版与视觉规范（客户端会原生渲染表格、结构图与高亮卡片）：\n");
+        sb.append("1. 开头优先用 `> **核心结论**：...` 一两句话直击答案，避免客套。\n");
+        sb.append("2. 遇到多概念对比、分类或参数差异时，优先使用紧凑的 Markdown 表格（3~4 列以内，单元格简短，适合竖屏阅读）。\n");
+        sb.append("3. 遇到流程、协议交互、分层、数据结构形态、信号/帧结构时，画一个简洁的 ```diagram 结构图（用 `→`、`├─`、`└─`、`[模块]` 排版，每行不超过 32 个字符，清晰直观）。\n");
+        sb.append("4. 涉及 408 真题高频陷阱或易混点时，用 `> **408 避坑**：...` 单独点出。\n");
+        sb.append("5. 善用小标题、加粗关键词和要点列表，控制总篇幅精炼好读。\n\n");
         sb.append("【当前复习卡片】\n");
         sb.append("科目：").append(ctx.subject()).append("\n");
         sb.append("标题：").append(ctx.title()).append("\n");
@@ -191,6 +239,72 @@ public class CardQaService {
             sb.append("内容：\n").append(ctx.body());
         }
         return sb.toString();
+    }
+
+    private String buildSuggestSystemPrompt() {
+        return """
+                你是计算机 408 考研辅导助教。请根据给定的复习卡片具体内容，生成 3 个最值得追问的个性化复习问题。
+                要求：
+                1. 必须紧扣卡片里实际出现的具体概念、协议、机制、公式或对比点，禁止泛泛而谈（不要出现“核心原理是什么”这种万能模板句）。
+                2. 3 个问题尽量覆盖不同角度：例如 ① 机制/直觉理解、② 对比辨析或图解梳理、③ 408 真题计算/易错坑。
+                3. 每个问题控制在 10~24 个汉字，口语自然、一针见血。
+                4. 严格只输出一个 JSON 字符串数组，如 ["问题1", "问题2", "问题3"]，不要输出任何额外解释或 Markdown 围栏。
+                """;
+    }
+
+    private String buildSuggestUserPrompt(CardContext ctx) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("科目：").append(ctx.subject()).append("\n");
+        sb.append("标题：").append(ctx.title()).append("\n");
+        if (!ctx.body().isBlank()) {
+            sb.append("卡片内容：\n").append(truncate(ctx.body(), 2800));
+        }
+        return sb.toString();
+    }
+
+    List<String> parseSuggestedQuestions(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return List.of();
+        }
+        String trimmed = raw.trim();
+        int start = trimmed.indexOf('[');
+        int end = trimmed.lastIndexOf(']');
+        if (start >= 0 && end > start) {
+            try {
+                JsonNode node = objectMapper.readTree(trimmed.substring(start, end + 1));
+                if (node.isArray()) {
+                    List<String> list = new ArrayList<>();
+                    for (JsonNode item : node) {
+                        String q = item.asText("").trim();
+                        if (q.length() >= 4 && !list.contains(q)) {
+                            list.add(q);
+                        }
+                        if (list.size() == 3) {
+                            break;
+                        }
+                    }
+                    if (!list.isEmpty()) {
+                        return list;
+                    }
+                }
+            } catch (Exception ignored) {
+                // Fall back to line-based extraction below.
+            }
+        }
+        List<String> fallback = new ArrayList<>();
+        for (String line : trimmed.split("\\R")) {
+            String cleaned = line.trim()
+                    .replaceFirst("^(?:[-*•]|\\d+[.、)])\\s*", "")
+                    .replaceAll("^\"|\"$", "")
+                    .trim();
+            if (cleaned.length() >= 4 && !cleaned.startsWith("```") && !fallback.contains(cleaned)) {
+                fallback.add(cleaned);
+            }
+            if (fallback.size() == 3) {
+                break;
+            }
+        }
+        return fallback;
     }
 
     static String extractVisibleText(String html) {

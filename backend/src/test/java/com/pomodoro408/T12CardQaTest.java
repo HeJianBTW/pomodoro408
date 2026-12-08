@@ -148,6 +148,32 @@ class T12CardQaTest {
     }
 
     @Test
+    void suggestQuestionsUsesLlmAndCachesPerCardContent() throws Exception {
+        HttpResponse<String> createRes = post("/api/v1/review-cards", Map.of(
+                "subject", "CN",
+                "title", "多路复用与互连设备",
+                "reviewHtml", "<body><h1>多路复用、带通调制与互连设备</h1><p>FDM、TDM、STDM、WDM、CDM 区分，集线器与中继器工作在物理层。</p></body>"
+        ));
+        assertThat(createRes.statusCode()).isEqualTo(201);
+        String cardId = objectMapper.readTree(createRes.body()).get("id").asText();
+
+        when(deepSeekClient.complete(anyList())).thenReturn(new ChatResult(
+                "[\"TDM 和 STDM 在时隙分配上差在哪？\",\"CDM 码片正交怎么算内积？\",\"集线器为什么不能隔离冲突域？\"]",
+                "deepseek-chat"
+        ));
+
+        HttpResponse<String> first = post("/api/v1/review-cards/" + cardId + "/suggested-questions", Map.of());
+        assertThat(first.statusCode()).isEqualTo(200);
+        JsonNode json = objectMapper.readTree(first.body());
+        assertThat(json.get("questions")).hasSize(3);
+        assertThat(json.get("questions").get(0).asText()).contains("STDM");
+
+        HttpResponse<String> second = post("/api/v1/review-cards/" + cardId + "/suggested-questions", Map.of());
+        assertThat(second.statusCode()).isEqualTo(200);
+        verify(deepSeekClient, org.mockito.Mockito.times(1)).complete(anyList());
+    }
+
+    @Test
     void httpClientRejectsWhenApiKeyNotConfigured() {
         AppProperties props = new AppProperties();
         HttpDeepSeekClient client = new HttpDeepSeekClient(props, objectMapper);

@@ -69,6 +69,13 @@ public class ReviewCardController {
         return cardQa.askStream(id, request);
     }
 
+    @PostMapping("/{id}/suggested-questions")
+    public CardQaService.SuggestResponse suggestQuestions(
+            @PathVariable String id,
+            @RequestBody(required = false) CardQaService.SuggestRequest request) {
+        return cardQa.suggestQuestions(id, request);
+    }
+
     @DeleteMapping("/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void delete(@PathVariable String id) {
