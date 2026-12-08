@@ -1408,10 +1408,10 @@ private struct SwipeableReviewDeckCard: View {
         let surfaceColor = colorScheme == .dark
             ? MonolithPalette.graphiteCanvas
             : Color(red: 0.965, green: 0.969, blue: 0.976)
-        let scale: CGFloat = isActive ? 1.0 : 0.96 + 0.04 * progress
+        let scale = isActive ? 1 - 0.03 * progress : 0.94 + 0.06 * progress
         let opacity = isActive
             ? (reduceMotion && isFlyingOut ? 0.0 : 1.0)
-            : (standbyIsVisible ? (reduceMotion ? 1.0 : 0.45 + 0.55 * progress) : 0.0)
+            : (standbyIsVisible ? (reduceMotion ? 1.0 : 0.38 + 0.62 * progress) : 0.0)
 
         return ReviewHtmlWebView(
             documentId: card?.documentId,
@@ -1455,6 +1455,7 @@ private struct SwipeableReviewDeckCard: View {
             }
         }
         .scaleEffect(reduceMotion ? 1 : scale)
+        .rotationEffect(.degrees(isActive && !reduceMotion ? 6 * Double(min(max(dragOffsetX / 170, -1), 1)) : 0))
         .offset(x: isActive && !reduceMotion ? dragOffsetX : 0)
         .opacity(opacity)
         .animation(.easeOut(duration: 0.12), value: standbyReady)

@@ -2,6 +2,12 @@ import Pomodoro408Core
 import SwiftData
 import SwiftUI
 
+private struct InspectingCardPayload: Identifiable {
+    let sourceId: String
+    let card: LocalReviewCard
+    var id: String { "\(sourceId)::\(card.id)" }
+}
+
 private enum KnowledgeMapLayoutMode: String {
     case outline
     case mindMap
@@ -30,7 +36,7 @@ struct KnowledgeMapView: View {
     @SceneStorage("knowledgeMap.layoutMode") private var layoutModeRaw: String = KnowledgeMapLayoutMode.outline.rawValue
     @State private var expandedChapters: Set<String> = ["CN.01", "OS.01", "DS.01", "CO.01"]
     @State private var showLitOnly = false
-    @State private var inspectingCard: LocalReviewCard?
+    @State private var inspectingPayload: InspectingCardPayload?
     @State private var pendingFocusNode: KnowledgeNode?
 
     private var selectedSubject: Subject408 {
@@ -153,12 +159,12 @@ struct KnowledgeMapView: View {
             }
         }
         .task(id: sessionsFingerprint) { await rebuildProgressCache() }
-        .sheet(item: $inspectingCard) { card in
+        .sheet(item: $inspectingPayload) { payload in
             if #available(iOS 18.0, *), !reduceMotion {
-                ReviewReaderSheet(card: card)
-                    .navigationTransition(.zoom(sourceID: card.id, in: cardTransition))
+                ReviewReaderSheet(card: payload.card)
+                    .navigationTransition(.zoom(sourceID: payload.sourceId, in: cardTransition))
             } else {
-                ReviewReaderSheet(card: card)
+                ReviewReaderSheet(card: payload.card)
             }
         }
         .confirmationDialog(
@@ -448,10 +454,11 @@ struct KnowledgeMapView: View {
     private func nodeRow(_ node: KnowledgeNode) -> some View {
         let prog = currentProgress[node.id] ?? KnowledgeNodeProgress(state: .unlearned, reviewCount: 0, linkedSessionIds: [])
         let linkedCard = bestReviewCard(for: prog)
+        let transitionId = linkedCard != nil ? "outline::\(node.id)" : nil
         let accent = MonolithPalette.accent(for: colorScheme)
 
         return Button {
-            handleLeafTap(node, progress: prog)
+            handleLeafTap(node, progress: prog, sourcePrefix: "outline")
         } label: {
             HStack(alignment: .center, spacing: 10) {
                 statusGlyph(for: prog.state, accent: accent)
@@ -488,7 +495,7 @@ struct KnowledgeMapView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .modifier(RowCardTransitionSource(cardId: linkedCard?.id, namespace: cardTransition, reduceMotion: reduceMotion))
+        .modifier(RowCardTransitionSource(sourceId: transitionId, namespace: cardTransition, reduceMotion: reduceMotion, cornerRadius: 12))
     }
 
     @ViewBuilder
@@ -985,8 +992,9 @@ struct KnowledgeMapView: View {
 
         case let .leaf(node, prog):
             let linkedCard = bestReviewCard(for: prog)
+            let transitionId = linkedCard != nil ? "mindMap::\(node.id)" : nil
             Button {
-                handleLeafTap(node, progress: prog)
+                handleLeafTap(node, progress: prog, sourcePrefix: "mindMap")
             } label: {
                 mindPill(
                     title: node.title,
@@ -1000,7 +1008,7 @@ struct KnowledgeMapView: View {
                 )
             }
             .buttonStyle(.plain)
-            .modifier(RowCardTransitionSource(cardId: linkedCard?.id, namespace: cardTransition, reduceMotion: reduceMotion))
+            .modifier(RowCardTransitionSource(sourceId: transitionId, namespace: cardTransition, reduceMotion: reduceMotion, cornerRadius: 18))
         }
     }
 
@@ -1132,9 +1140,12 @@ struct KnowledgeMapView: View {
 
     // MARK: - Shared Actions & Sub-topic Grouping
 
-    private func handleLeafTap(_ node: KnowledgeNode, progress: KnowledgeNodeProgress) {
+    private func handleLeafTap(_ node: KnowledgeNode, progress: KnowledgeNodeProgress, sourcePrefix: String) {
         if let linkedCard = bestReviewCard(for: progress) {
-            inspectingCard = linkedCard
+            inspectingPayload = InspectingCardPayload(
+                sourceId: "\(sourcePrefix)::\(node.id)",
+                card: linkedCard
+            )
         } else {
             pendingFocusNode = node
         }
@@ -1314,14 +1325,17 @@ private struct NotebookBranchCurve: Shape {
 }
 
 private struct RowCardTransitionSource: ViewModifier {
-    let cardId: String?
+    let sourceId: String?
     let namespace: Namespace.ID
     let reduceMotion: Bool
+    var cornerRadius: CGFloat = 12
 
     @ViewBuilder
     func body(content: Content) -> some View {
-        if #available(iOS 18.0, *), !reduceMotion, let cardId {
-            content.matchedTransitionSource(id: cardId, in: namespace)
+        if #available(iOS 18.0, *), !reduceMotion, let sourceId {
+            content.matchedTransitionSource(id: sourceId, in: namespace) { config in
+                config.clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            }
         } else {
             content
         }
