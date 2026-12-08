@@ -77,10 +77,16 @@ struct ReviewHtmlWebView: UIViewRepresentable {
         }
         if webView.scrollView.isScrollEnabled != isScrollEnabled {
             webView.scrollView.isScrollEnabled = isScrollEnabled
-            webView.scrollView.showsVerticalScrollIndicator = isScrollEnabled
             if !isScrollEnabled {
-                webView.scrollView.setContentOffset(webView.scrollView.contentOffset, animated: false)
+                if #available(iOS 17.4, *) {
+                    webView.scrollView.stopScrollingAndZooming()
+                } else {
+                    webView.scrollView.setContentOffset(webView.scrollView.contentOffset, animated: false)
+                }
             }
+        }
+        if webView.scrollView.showsVerticalScrollIndicator != isScrollEnabled {
+            webView.scrollView.showsVerticalScrollIndicator = isScrollEnabled
         }
 
         if coordinator.wasActive && !isActive {

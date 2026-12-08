@@ -140,6 +140,11 @@ struct HistoryTabView: View {
                 }
             }
             .navigationTitle("记录")
+            .onChange(of: sessions.isEmpty) { _, isEmpty in
+                if isEmpty {
+                    selectedDay = nil
+                }
+            }
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
                     Button {
@@ -576,8 +581,19 @@ private struct HistoryCalendarStrip: View {
                 }
 
                 Button(isMonthExpanded ? "收起" : "月历") {
-                    withAnimation(reduceMotion ? .easeInOut(duration: 0.15) : .spring(response: 0.30, dampingFraction: 0.90)) {
-                        isMonthExpanded.toggle()
+                    let applyToggle = {
+                        let willExpand = !isMonthExpanded
+                        if !willExpand, let selectedDay, let selectedDate = dateForDayKey(selectedDay) {
+                            anchorDate = selectedDate
+                        }
+                        isMonthExpanded = willExpand
+                    }
+                    if reduceMotion {
+                        applyToggle()
+                    } else {
+                        withAnimation(.spring(response: 0.30, dampingFraction: 0.90)) {
+                            applyToggle()
+                        }
                     }
                 }
                 .font(.caption.weight(.medium))
@@ -642,10 +658,59 @@ private struct HistoryCalendarStrip: View {
 
     private func stepCalendar(_ delta: Int) {
         let component: Calendar.Component = isMonthExpanded ? .month : .weekOfYear
-        if let next = calendar.date(byAdding: component, value: delta, to: anchorDate) {
-            withAnimation(reduceMotion ? .easeInOut(duration: 0.15) : .spring(response: 0.28, dampingFraction: 0.88)) {
-                anchorDate = next
+        guard let next = calendar.date(byAdding: component, value: delta, to: anchorDate) else { return }
+        let visibleKeys = visibleDayKeys(for: next, expanded: isMonthExpanded)
+        let applyStep = {
+            anchorDate = next
+            if let selectedDay, !visibleKeys.contains(selectedDay) {
+                self.selectedDay = nil
             }
+        }
+        if reduceMotion {
+            applyStep()
+        } else {
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
+                applyStep()
+            }
+        }
+    }
+
+    private func dateForDayKey(_ key: String) -> Date? {
+        let parts = key.split(separator: "-")
+        guard parts.count == 3,
+              let y = Int(parts[0]),
+              let m = Int(parts[1]),
+              let d = Int(parts[2]) else { return nil }
+        return calendar.date(from: DateComponents(year: y, month: m, day: d, hour: 12))
+    }
+
+    private func visibleDayKeys(for anchor: Date, expanded: Bool) -> Set<String> {
+        let cal = calendar
+        let tz = TimeZone.current
+        if expanded {
+            let comps = cal.dateComponents([.year, .month], from: anchor)
+            guard let firstOfMonth = cal.date(from: comps),
+                  let dayRange = cal.range(of: .day, in: .month, for: firstOfMonth) else { return [] }
+            var keys = Set<String>()
+            for day in dayRange {
+                if let date = cal.date(byAdding: .day, value: day - 1, to: firstOfMonth) {
+                    keys.insert(UtcTimestamp.localCalendarDateString(date, timeZone: tz))
+                }
+            }
+            return keys
+        } else {
+            let weekday = cal.component(.weekday, from: anchor)
+            let daysSinceMonday = (weekday + 5) % 7
+            guard let monday = cal.date(byAdding: .day, value: -daysSinceMonday, to: cal.startOfDay(for: anchor)) else {
+                return []
+            }
+            var keys = Set<String>()
+            for offset in 0..<7 {
+                if let date = cal.date(byAdding: .day, value: offset, to: monday) {
+                    keys.insert(UtcTimestamp.localCalendarDateString(date, timeZone: tz))
+                }
+            }
+            return keys
         }
     }
 }

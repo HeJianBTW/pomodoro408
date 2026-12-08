@@ -454,7 +454,8 @@ struct KnowledgeMapView: View {
     private func nodeRow(_ node: KnowledgeNode) -> some View {
         let prog = currentProgress[node.id] ?? KnowledgeNodeProgress(state: .unlearned, reviewCount: 0, linkedSessionIds: [])
         let linkedCard = bestReviewCard(for: prog)
-        let transitionId = linkedCard != nil ? "outline::\(node.id)" : nil
+        let candidateId = "outline::\(node.id)"
+        let transitionId = (linkedCard != nil || inspectingPayload?.sourceId == candidateId) ? candidateId : nil
         let accent = MonolithPalette.accent(for: colorScheme)
 
         return Button {
@@ -992,7 +993,8 @@ struct KnowledgeMapView: View {
 
         case let .leaf(node, prog):
             let linkedCard = bestReviewCard(for: prog)
-            let transitionId = linkedCard != nil ? "mindMap::\(node.id)" : nil
+            let candidateId = "mindMap::\(node.id)"
+            let transitionId = (linkedCard != nil || inspectingPayload?.sourceId == candidateId) ? candidateId : nil
             Button {
                 handleLeafTap(node, progress: prog, sourcePrefix: "mindMap")
             } label: {
@@ -1008,7 +1010,7 @@ struct KnowledgeMapView: View {
                 )
             }
             .buttonStyle(.plain)
-            .modifier(RowCardTransitionSource(sourceId: transitionId, namespace: cardTransition, reduceMotion: reduceMotion, cornerRadius: 18))
+            .modifier(RowCardTransitionSource(sourceId: transitionId, namespace: cardTransition, reduceMotion: reduceMotion, cornerRadius: 10))
         }
     }
 

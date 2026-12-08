@@ -411,7 +411,7 @@ struct ReviewTabView: View {
         let tz = TimeZone.current
         var buckets: [String: [LocalReviewCard]] = [:]
         for card in reviewed {
-            let day = reviewedDayKey(for: card, sessionsById: sessionsById, timeZone: tz)
+            let day = reviewedDayKey(for: card, timeZone: tz)
             buckets[day, default: []].append(card)
         }
         let dayGroups = buckets.keys.sorted(by: >).map { (day: $0, cards: buckets[$0] ?? []) }
@@ -426,9 +426,18 @@ struct ReviewTabView: View {
                 .padding(.horizontal, 12)
                 .padding(.top, topInset + 40)
             } else {
-                LazyVStack(alignment: .leading, spacing: 18) {
-                    ForEach(dayGroups, id: \.day) { group in
-                        VStack(alignment: .leading, spacing: 10) {
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    ForEach(Array(dayGroups.enumerated()), id: \.element.day) { index, group in
+                        Section {
+                            ForEach(group.cards, id: \.id) { card in
+                                reviewedRow(
+                                    card,
+                                    reviewDay: group.day,
+                                    session: card.sourceSessionId.flatMap { sessionsById[$0] },
+                                    timeZone: tz
+                                )
+                            }
+                        } header: {
                             HStack {
                                 Text(group.day)
                                     .font(.caption.weight(.semibold).monospacedDigit())
@@ -439,12 +448,7 @@ struct ReviewTabView: View {
                                     .foregroundStyle(.tertiary)
                             }
                             .padding(.horizontal, 4)
-
-                            VStack(spacing: 10) {
-                                ForEach(group.cards, id: \.id) { card in
-                                    reviewedRow(card, session: card.sourceSessionId.flatMap { sessionsById[$0] })
-                                }
-                            }
+                            .padding(.top, index == 0 ? 0 : 8)
                         }
                     }
                 }
@@ -457,19 +461,21 @@ struct ReviewTabView: View {
 
     private func reviewedDayKey(
         for card: LocalReviewCard,
-        sessionsById: [String: LocalStudySession],
         timeZone: TimeZone
     ) -> String {
-        let timestamp = card.sourceSessionId.flatMap { sessionsById[$0]?.startedAt }
-            ?? card.lastReviewedAt
-            ?? card.updatedAt
+        let timestamp = card.lastReviewedAt ?? card.updatedAt
         if let date = try? UtcTimestamp.parse(timestamp) {
             return UtcTimestamp.localCalendarDateString(date, timeZone: timeZone)
         }
         return String(timestamp.prefix(10))
     }
 
-    private func reviewedRow(_ card: LocalReviewCard, session: LocalStudySession?) -> some View {
+    private func reviewedRow(
+        _ card: LocalReviewCard,
+        reviewDay: String,
+        session: LocalStudySession?,
+        timeZone: TimeZone
+    ) -> some View {
         let accent = MonolithPalette.accent(for: colorScheme)
         let displayTitle = ReviewCardContentParser.displayTitle(for: card)
         let timeLabel: String = {
@@ -477,6 +483,12 @@ struct ReviewTabView: View {
                 let startHHmm = UtcTimestamp.formatUtcToLocalTime(session.startedAt)
                 let endHHmm = UtcTimestamp.formatUtcToLocalTime(session.endedAt)
                 let dur = MonolithDurationFormatter.compactChinese(seconds: session.actualSeconds)
+                let studyDay: String? = (try? UtcTimestamp.parse(session.startedAt))
+                    .map { UtcTimestamp.localCalendarDateString($0, timeZone: timeZone) }
+                if let studyDay, studyDay != reviewDay {
+                    let shortDate = String(studyDay.suffix(5))
+                    return "\(shortDate) \(startHHmm)–\(endHHmm) · \(dur)"
+                }
                 return "\(startHHmm) – \(endHHmm) · \(dur)"
             }
             let ts = card.lastReviewedAt ?? card.updatedAt
@@ -575,11 +587,18 @@ struct ReviewTabView: View {
 @Observable
 private final class ReviewSwipeProgress {
     private(set) var fraction: CGFloat = 0
+    private(set) var isSwiping = false
 
     func setDragOffset(_ offset: CGFloat) {
         let nextFraction = min(abs(offset) / 48, 1)
         if fraction != nextFraction {
             fraction = nextFraction
+        }
+    }
+
+    func setSwiping(_ active: Bool) {
+        if isSwiping != active {
+            isSwiping = active
         }
     }
 }
@@ -600,6 +619,7 @@ private struct ReviewQaFloatingButton: View {
 
     var body: some View {
         let progress = swipeProgress.fraction
+        let isInteractive = !swipeProgress.isSwiping && progress < 0.15 && placementOpacity > 0.5
         VStack {
             Spacer(minLength: 0)
             HStack {
@@ -617,8 +637,8 @@ private struct ReviewQaFloatingButton: View {
                 .accessibilityLabel("针对当前卡片提问")
                 .opacity((1 - progress) * placementOpacity)
                 .scaleEffect(reduceMotion ? 1 : 1 - 0.18 * progress)
-                .allowsHitTesting(progress < 0.15 && placementOpacity > 0.5)
-                .accessibilityHidden(progress >= 1 || placementOpacity == 0)
+                .allowsHitTesting(isInteractive)
+                .accessibilityHidden(!isInteractive)
                 .padding(.trailing, trailingInset)
                 .padding(.bottom, placement?.bottomInset ?? (safeAreaBottom + 12))
             }
@@ -676,35 +696,66 @@ private struct QaFabTransitionSource: ViewModifier {
     }
 }
 
+@MainActor
 private enum ReviewCardContentParser {
+    private static let headingRegex = try? NSRegularExpression(pattern: #"(?is)<h([1-3])\b[^>]*>(.*?)</h\1>"#)
+    private static let htmlTagRegex = try? NSRegularExpression(pattern: #"<[^>]+>"#)
+    private static let leadingNumberRegex = try? NSRegularExpression(pattern: #"^\s*(?:0?\d+[\.、\s]+)"#)
+    private static var headingsCache: [String: [String]] = [:]
+
+    static func headings(for card: LocalReviewCard) -> [String] {
+        guard let html = card.reviewHtml, !html.isEmpty else { return [] }
+        let cacheKey = ReviewHtmlWebView.documentId(contentId: card.id, html: html)
+        if let cached = headingsCache[cacheKey] {
+            return cached
+        }
+        let parsed = extractHeadings(from: html)
+        if headingsCache.count >= 256 {
+            headingsCache.removeAll(keepingCapacity: true)
+        }
+        headingsCache[cacheKey] = parsed
+        return parsed
+    }
+
     static func extractHeadings(from html: String?) -> [String] {
-        guard let html, !html.isEmpty else { return [] }
-        let pattern = #"(?is)<h([1-3])\b[^>]*>(.*?)</h\1>"#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        guard let html, !html.isEmpty, let regex = headingRegex else { return [] }
         let ns = html as NSString
-        let matches = regex.matches(in: html, range: NSRange(location: 0, length: ns.length))
         var results: [String] = []
         var seen = Set<String>()
-        for match in matches {
-            guard match.numberOfRanges >= 3 else { continue }
+        regex.enumerateMatches(in: html, range: NSRange(location: 0, length: ns.length)) { match, _, stop in
+            guard let match, match.numberOfRanges >= 3 else { return }
             var text = ns.substring(with: match.range(at: 2))
-            text = text.replacingOccurrences(of: #"<[^>]+>"#, with: "", options: .regularExpression)
+            if let htmlTagRegex {
+                text = htmlTagRegex.stringByReplacingMatches(
+                    in: text,
+                    range: NSRange(location: 0, length: (text as NSString).length),
+                    withTemplate: ""
+                )
+            }
             text = text.replacingOccurrences(of: "&nbsp;", with: " ")
                 .replacingOccurrences(of: "&amp;", with: "&")
                 .replacingOccurrences(of: "&lt;", with: "<")
                 .replacingOccurrences(of: "&gt;", with: ">")
-            text = text.replacingOccurrences(of: #"^\s*(?:0?\d+[\.、\s]+)"#, with: "", options: .regularExpression)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if let leadingNumberRegex {
+                text = leadingNumberRegex.stringByReplacingMatches(
+                    in: text,
+                    range: NSRange(location: 0, length: (text as NSString).length),
+                    withTemplate: ""
+                )
+            }
+            text = text.trimmingCharacters(in: .whitespacesAndNewlines)
             if text.count >= 2, seen.insert(text).inserted {
                 results.append(text)
             }
-            if results.count >= 5 { break }
+            if results.count >= 5 {
+                stop.pointee = true
+            }
         }
         return results
     }
 
     static func displayTitle(for card: LocalReviewCard) -> String {
-        if let h1 = extractHeadings(from: card.reviewHtml).first, !h1.isEmpty {
+        if let h1 = headings(for: card).first, !h1.isEmpty {
             return h1
         }
         return card.title
@@ -775,7 +826,7 @@ private struct ReviewCardQaSheet: View {
     init(card: LocalReviewCard, messages: Binding<[AppCoordinator.CardQaMessage]>) {
         self.card = card
         self._messages = messages
-        let headings = ReviewCardContentParser.extractHeadings(from: card.reviewHtml)
+        let headings = ReviewCardContentParser.headings(for: card)
         self.displayCardTitle = headings.first.flatMap { $0.isEmpty ? nil : $0 } ?? card.title
         self.quickPrompts = ReviewCardContentParser.buildQuickPrompts(for: card, headings: headings)
     }
@@ -1478,6 +1529,7 @@ private struct SwipeableReviewDeckCard: View {
                     dragDirection = abs(dx) > abs(dy) * 1.45 ? .horizontal(latchX: dx) : .scrolling
                 }
                 guard case let .horizontal(latchX) = dragDirection else { return }
+                swipeProgress.setSwiping(true)
                 setDragOffset(dx - latchX)
                 let direction = dragOffsetX == 0 ? latchX : dragOffsetX
                 if direction > 0 {
@@ -1551,6 +1603,7 @@ private struct SwipeableReviewDeckCard: View {
         let swipe = Dismissal(sessionId: frontCard.id, isReviewed: isReviewed, targetX: targetX, duration: duration)
         dismissal = swipe
         isDismissingCard = true
+        swipeProgress.setSwiping(true)
 
         UINotificationFeedbackGenerator().notificationOccurred(isReviewed ? .success : .warning)
 
@@ -1596,6 +1649,7 @@ private struct SwipeableReviewDeckCard: View {
     private func resetSwipe(keepFeedback: Bool) {
         dismissal = nil
         setDragOffset(0)
+        swipeProgress.setSwiping(false)
         dragDirection = .undecided
         isDismissingCard = false
         isFlyingOut = false
