@@ -1378,6 +1378,8 @@ private struct QaMarkdownView: View {
         case bullet(String)
         case ordered(number: String, text: String)
         case callout(kind: CalloutKind, text: String)
+        case svg(title: String?, sanitizedSvg: String, aspectRatio: CGFloat)
+        case svgPlaceholder
         case diagram(title: String, content: String)
         case code(language: String?, content: String)
         case table(headers: [String], rows: [[String]])
@@ -1386,7 +1388,7 @@ private struct QaMarkdownView: View {
 
     var body: some View {
         let blocks = parseBlocks()
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
                 blockView(block)
             }
@@ -1400,48 +1402,47 @@ private struct QaMarkdownView: View {
 
         switch block {
         case let .heading(level, text):
-            HStack(spacing: 6) {
-                if level <= 2 {
-                    Circle()
-                        .fill(accent)
-                        .frame(width: 5, height: 5)
-                }
-                inlineText(text)
-                    .font(level <= 2 ? .subheadline.weight(.bold) : .subheadline.weight(.semibold))
-                    .foregroundStyle(.primary)
-            }
-            .padding(.top, 4)
+            inlineText(text)
+                .font(level <= 2 ? .headline.weight(.bold) : .subheadline.weight(.semibold))
+                .foregroundStyle(.primary)
+                .padding(.top, level <= 2 ? 6 : 3)
 
         case let .paragraph(text):
             inlineText(text)
-                .font(.subheadline)
-                .lineSpacing(5)
+                .font(.system(size: 15))
+                .lineSpacing(5.5)
                 .foregroundStyle(.primary)
 
         case let .bullet(text):
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text("•")
-                    .font(.subheadline.weight(.bold))
+                    .font(.system(size: 15, weight: .bold))
                     .foregroundStyle(accent)
                 inlineText(text)
-                    .font(.subheadline)
-                    .lineSpacing(5)
+                    .font(.system(size: 15))
+                    .lineSpacing(5.5)
                     .foregroundStyle(.primary)
             }
 
         case let .ordered(number, text):
             HStack(alignment: .firstTextBaseline, spacing: 7) {
                 Text(number)
-                    .font(.caption.weight(.semibold).monospacedDigit())
+                    .font(.subheadline.weight(.semibold).monospacedDigit())
                     .foregroundStyle(accent)
                 inlineText(text)
-                    .font(.subheadline)
-                    .lineSpacing(5)
+                    .font(.system(size: 15))
+                    .lineSpacing(5.5)
                     .foregroundStyle(.primary)
             }
 
         case let .callout(kind, text):
             calloutView(kind: kind, text: text, accent: accent)
+
+        case let .svg(title, sanitizedSvg, aspectRatio):
+            svgIllustrationCard(title: title, sanitizedSvg: sanitizedSvg, aspectRatio: aspectRatio)
+
+        case .svgPlaceholder:
+            svgLoadingPlaceholder(accent: accent)
 
         case let .diagram(title, content):
             diagramCard(title: title, content: content, accent: accent)
@@ -1455,6 +1456,62 @@ private struct QaMarkdownView: View {
         case .rule:
             Divider().opacity(0.32).padding(.vertical, 2)
         }
+    }
+
+    private func svgIllustrationCard(title: String?, sanitizedSvg: String, aspectRatio: CGFloat) -> some View {
+        let cardSurface = colorScheme == .dark
+            ? MonolithPalette.graphiteCanvas
+            : Color(uiColor: .systemBackground)
+
+        return VStack(alignment: .leading, spacing: 10) {
+            if let title, !title.isEmpty {
+                Text(title)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+
+            QaInlineSvgWebView(rawSvg: sanitizedSvg, colorScheme: colorScheme)
+                .frame(maxWidth: .infinity)
+                .aspectRatio(aspectRatio, contentMode: .fit)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(cardSurface)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.08), lineWidth: 1 / displayScale)
+        )
+    }
+
+    private func svgLoadingPlaceholder(accent: Color) -> some View {
+        let cardSurface = colorScheme == .dark
+            ? MonolithPalette.graphiteCanvas
+            : Color(uiColor: .systemBackground)
+
+        return HStack(spacing: 10) {
+            ProgressView()
+                .controlSize(.small)
+                .tint(accent)
+            Text("正在绘制矢量图解…")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.secondary)
+            Spacer()
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 20)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(cardSurface)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.07), lineWidth: 1 / displayScale)
+        )
     }
 
     private func calloutView(kind: CalloutKind, text: String, accent: Color) -> some View {
@@ -1664,10 +1721,34 @@ private struct QaMarkdownView: View {
             quoteLines.removeAll()
         }
 
-        func emitCodeBlock() {
+        func emitCodeBlock(closed: Bool) {
             let content = codeLines.joined(separator: "\n")
             let lang = codeLang?.lowercased()
-            if lang == "diagram" || lang == "flow" || lang == "ascii" || lang == "tree" {
+            let looksLikeSvg = lang == "svg"
+                || lang == "xml" && content.localizedCaseInsensitiveContains("<svg")
+                || (lang == nil && content.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("<svg"))
+
+            if looksLikeSvg {
+                if !closed {
+                    if isStreaming {
+                        blocks.append(.svgPlaceholder)
+                    } else if let prepared = QaInlineSvgWebView.prepare(content) {
+                        blocks.append(.svg(
+                            title: prepared.title,
+                            sanitizedSvg: prepared.sanitizedSvg,
+                            aspectRatio: prepared.aspectRatio
+                        ))
+                    }
+                } else if let prepared = QaInlineSvgWebView.prepare(content) {
+                    blocks.append(.svg(
+                        title: prepared.title,
+                        sanitizedSvg: prepared.sanitizedSvg,
+                        aspectRatio: prepared.aspectRatio
+                    ))
+                } else {
+                    blocks.append(.code(language: codeLang, content: content))
+                }
+            } else if lang == "diagram" || lang == "flow" || lang == "ascii" || lang == "tree" {
                 blocks.append(.diagram(title: "结构图解", content: content))
             } else {
                 blocks.append(.code(language: codeLang, content: content))
@@ -1685,7 +1766,7 @@ private struct QaMarkdownView: View {
                 flushParagraph()
                 flushQuote()
                 if inCode {
-                    emitCodeBlock()
+                    emitCodeBlock(closed: true)
                     inCode = false
                 } else {
                     inCode = true
@@ -1765,8 +1846,8 @@ private struct QaMarkdownView: View {
             paragraphLines.append(line)
             idx += 1
         }
-        if inCode && !codeLines.isEmpty {
-            emitCodeBlock()
+        if inCode && (!codeLines.isEmpty || (isStreaming && codeLang?.lowercased() == "svg")) {
+            emitCodeBlock(closed: false)
         }
         flushQuote()
         flushParagraph()

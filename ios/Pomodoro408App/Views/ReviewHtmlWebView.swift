@@ -551,13 +551,205 @@ struct ReviewReaderSheet: View {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("关闭") { dismiss() }
                 }
-                if hasRawNote {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button(showRaw ? "图文" : "原文") {
-                            showRaw.toggle()
+                    if hasRawNote {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button(showRaw ? "图文" : "原文") {
+                                showRaw.toggle()
+                            }
                         }
                     }
                 }
+        }
+    }
+}
+
+/// Lightweight, non-scrolling, JavaScript-disabled WKWebView for rendering sanitized
+/// inline vector SVG illustrations inside Q&A answers with adaptive Light/Dark CSS variables.
+struct QaInlineSvgWebView: UIViewRepresentable {
+    let rawSvg: String
+    let colorScheme: ColorScheme
+
+    struct PreparedSvg {
+        let title: String?
+        let sanitizedSvg: String
+        let aspectRatio: CGFloat
+    }
+
+    private static let scriptRegex = try? NSRegularExpression(pattern: #"(?is)<script\b[^>]*>.*?</script>"#)
+    private static let foreignObjectRegex = try? NSRegularExpression(pattern: #"(?is)<foreignObject\b[^>]*>.*?</foreignObject>"#)
+    private static let unsafeTagRegex = try? NSRegularExpression(pattern: #"(?is)<(iframe|object|embed)\b[^>]*>.*?</\1>|<(iframe|object|embed)\b[^>]*/?>"#)
+    private static let eventHandlerRegex = try? NSRegularExpression(pattern: #"(?i)\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)"#)
+    private static let jsUriRegex = try? NSRegularExpression(pattern: #"(?i)(?:xlink:)?href\s*=\s*(?:"\s*(?:javascript:|https?:)[^"]*"|'\s*(?:javascript:|https?:)[^']*')"#)
+    private static let titleRegex = try? NSRegularExpression(pattern: #"(?is)<title\b[^>]*>(.*?)</title>"#)
+    private static let viewBoxRegex = try? NSRegularExpression(pattern: #"(?i)viewBox\s*=\s*["']\s*([+-]?[\d.]+)[\s,]+([+-]?[\d.]+)[\s,]+([+-]?[\d.]+)[\s,]+([+-]?[\d.]+)\s*["']"#)
+    private static let widthAttrRegex = try? NSRegularExpression(pattern: #"(?i)<svg\b[^>]*\bwidth\s*=\s*["']\s*([\d.]+)"#)
+    private static let heightAttrRegex = try? NSRegularExpression(pattern: #"(?i)<svg\b[^>]*\bheight\s*=\s*["']\s*([\d.]+)"#)
+
+    nonisolated static func prepare(_ raw: String) -> PreparedSvg? {
+        guard let svgStart = raw.range(of: "<svg", options: .caseInsensitive),
+              let svgEnd = raw.range(of: "</svg>", options: [.caseInsensitive, .backwards]),
+              svgStart.lowerBound < svgEnd.upperBound else {
+            return nil
+        }
+        var svg = String(raw[svgStart.lowerBound..<svgEnd.upperBound])
+
+        // Extract optional <title> as native card caption and remove it from inside SVG.
+        var extractedTitle: String?
+        if let titleRegex,
+           let match = titleRegex.firstMatch(in: svg, range: NSRange(location: 0, length: (svg as NSString).length)),
+           match.numberOfRanges >= 2 {
+            let ns = svg as NSString
+            let t = ns.substring(with: match.range(at: 1))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !t.isEmpty {
+                extractedTitle = t
+            }
+            svg = titleRegex.stringByReplacingMatches(
+                in: svg,
+                range: NSRange(location: 0, length: ns.length),
+                withTemplate: ""
+            )
+        }
+
+        // Strip any unsafe tags, event handlers, or external/JS hrefs.
+        for regex in [scriptRegex, foreignObjectRegex, unsafeTagRegex, eventHandlerRegex, jsUriRegex].compactMap({ $0 }) {
+            let ns = svg as NSString
+            svg = regex.stringByReplacingMatches(
+                in: svg,
+                range: NSRange(location: 0, length: ns.length),
+                withTemplate: ""
+            )
+        }
+
+        let ratio = parseAspectRatio(from: svg)
+        return PreparedSvg(title: extractedTitle, sanitizedSvg: svg, aspectRatio: ratio)
+    }
+
+    private nonisolated static func parseAspectRatio(from svg: String) -> CGFloat {
+        let ns = svg as NSString
+        let fullRange = NSRange(location: 0, length: ns.length)
+        if let viewBoxRegex,
+           let match = viewBoxRegex.firstMatch(in: svg, range: fullRange),
+           match.numberOfRanges >= 5,
+           let w = Double(ns.substring(with: match.range(at: 3))),
+           let h = Double(ns.substring(with: match.range(at: 4))),
+           w > 10, h > 10 {
+            return CGFloat(min(max(w / h, 0.75), 3.0))
+        }
+        if let widthAttrRegex, let heightAttrRegex,
+           let wMatch = widthAttrRegex.firstMatch(in: svg, range: fullRange),
+           let hMatch = heightAttrRegex.firstMatch(in: svg, range: fullRange),
+           let w = Double(ns.substring(with: wMatch.range(at: 1))),
+           let h = Double(ns.substring(with: hMatch.range(at: 1))),
+           w > 10, h > 10 {
+            return CGFloat(min(max(w / h, 0.75), 3.0))
+        }
+        return 360.0 / 210.0
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
+    func makeUIView(context: Context) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        config.defaultWebpagePreferences.allowsContentJavaScript = false
+        let webView = WKWebView(frame: .zero, configuration: config)
+        webView.navigationDelegate = context.coordinator
+        webView.isOpaque = false
+        webView.backgroundColor = .clear
+        webView.scrollView.backgroundColor = .clear
+        webView.scrollView.isScrollEnabled = false
+        webView.scrollView.bounces = false
+        webView.scrollView.showsVerticalScrollIndicator = false
+        webView.scrollView.showsHorizontalScrollIndicator = false
+        webView.isUserInteractionEnabled = false
+        return webView
+    }
+
+    func updateUIView(_ webView: WKWebView, context: Context) {
+        let key = "\(colorScheme == .dark ? "d" : "l")::\(ReviewHtmlWebView.documentId(contentId: "svg", html: rawSvg))"
+        guard context.coordinator.lastKey != key else { return }
+        context.coordinator.lastKey = key
+        webView.loadHTMLString(wrappedHtml(svg: rawSvg, isDark: colorScheme == .dark), baseURL: nil)
+    }
+
+    private func wrappedHtml(svg: String, isDark: Bool) -> String {
+        let vars = isDark
+            ? """
+              --fg: #f1f5f9;
+              --muted: #94a3b8;
+              --accent: #7aa7e8;
+              --accent-bg: rgba(122, 167, 232, 0.18);
+              --green: #4ade80;
+              --green-bg: rgba(74, 222, 128, 0.16);
+              --amber: #fbbf24;
+              --amber-bg: rgba(251, 191, 36, 0.16);
+              --stroke: #cbd5e1;
+              --grid: rgba(255, 255, 255, 0.10);
+              """
+            : """
+              --fg: #18181b;
+              --muted: #6e737c;
+              --accent: #2563eb;
+              --accent-bg: #eaf1fe;
+              --green: #16a34a;
+              --green-bg: #e8f6ec;
+              --amber: #d97706;
+              --amber-bg: #fef3c7;
+              --stroke: #27272a;
+              --grid: rgba(0, 0, 0, 0.08);
+              """
+        return """
+        <!doctype html>
+        <html>
+        <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+        <style>
+          :root { \(vars) }
+          * { box-sizing: border-box; margin: 0; padding: 0; }
+          html, body {
+            width: 100%;
+            height: 100%;
+            background: transparent;
+            overflow: hidden;
+            -webkit-font-smoothing: antialiased;
+            font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "SF Pro Text", sans-serif;
+          }
+          body {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+          }
+          svg {
+            width: 100%;
+            height: 100%;
+            display: block;
+          }
+          svg text {
+            font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "SF Pro Text", sans-serif;
+          }
+        </style>
+        </head>
+        <body>\(svg)</body>
+        </html>
+        """
+    }
+
+    final class Coordinator: NSObject, WKNavigationDelegate {
+        var lastKey: String?
+
+        func webView(
+            _ webView: WKWebView,
+            decidePolicyFor navigationAction: WKNavigationAction,
+            decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void
+        ) {
+            if navigationAction.navigationType == .other,
+               navigationAction.request.url?.absoluteString == "about:blank" {
+                decisionHandler(.allow)
+            } else {
+                decisionHandler(.cancel)
             }
         }
     }

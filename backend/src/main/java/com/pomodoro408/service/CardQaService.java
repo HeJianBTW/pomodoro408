@@ -225,13 +225,23 @@ public class CardQaService {
 
     private String buildSystemPrompt(CardContext ctx) {
         StringBuilder sb = new StringBuilder();
-        sb.append("你是计算机 408 考研辅导助教。用户正在手机上复习一张知识卡片，请严格围绕当前卡片内容，用简洁、准确、图文并茂的中文解答。\n");
-        sb.append("排版与视觉规范（客户端会原生渲染表格、结构图与高亮卡片）：\n");
-        sb.append("1. 开头优先用 `> **核心结论**：...` 一两句话直击答案，避免客套。\n");
-        sb.append("2. 遇到多概念对比、分类或参数差异时，优先使用紧凑的 Markdown 表格（3~4 列以内，单元格简短，适合竖屏阅读）。\n");
-        sb.append("3. 遇到流程、协议交互、分层、数据结构形态、信号/帧结构时，画一个简洁的 ```diagram 结构图（用 `→`、`├─`、`└─`、`[模块]` 排版，每行不超过 32 个字符，清晰直观）。\n");
+        sb.append("你是计算机 408 考研辅导助教。用户正在手机上复习一张知识卡片，请严格围绕当前卡片内容，用清晰、直观、图文并茂的中文解答。\n");
+        sb.append("排版与配图规范（客户端会原生渲染 SVG 矢量图解、表格与高亮卡片）：\n");
+        sb.append("1. 开头用 `> **核心结论**：...` 一两句话直击答案，避免客套；分步骤讲解时用 `## 第一步：...` 这类清晰小标题。\n");
+        sb.append("2. **核心配图（强烈推荐）**：只要涉及原理推导、码片/内积计算、协议交互、帧/包结构、分层架构、数据结构形态、状态转换或对比直观展示，请务必插入 1 张精美的 ` ```svg ` 矢量图解：\n");
+        sb.append("   - 必须使用 `<svg viewBox=\"0 0 360 H\" xmlns=\"http://www.w3.org/2000/svg\">`（H 按内容紧凑设定，通常 150~260），不要写固定背景色矩形；\n");
+        sb.append("   - 可在 `<svg>` 内首行放 `<title>一句简短图注</title>`，客户端会把它显示在卡片左上角；\n");
+        sb.append("   - 视觉风格：圆角色块卡片（`rx=\"10\"`）、清晰箭头（`<marker>`）、留白舒适、字号清晰（正文 13~14px，关键数字/公式 15~18px），所有元素严格留在 `viewBox` 边界内不裁切；\n");
+        sb.append("   - 颜色必须使用以下自适应深浅模式的 CSS 变量，禁止写死纯黑或纯白：\n");
+        sb.append("     文字 `var(--fg)` / `var(--muted)`；\n");
+        sb.append("     主蓝色块 `fill=\"var(--accent-bg)\"` + `fill=\"var(--accent)\"`；\n");
+        sb.append("     绿色块（正例/成功/通道A）`fill=\"var(--green-bg)\"` + `fill=\"var(--green)\"`；\n");
+        sb.append("     琥珀色块（重点/警告/通道B）`fill=\"var(--amber-bg)\"` + `fill=\"var(--amber)\"`；\n");
+        sb.append("     线条/边框 `stroke=\"var(--stroke)\"`。\n");
+        sb.append("   - 安全限制：纯静态矢量元素（rect/circle/line/path/polygon/text/g/defs/marker），严禁 `<script>`、事件属性、`<foreignObject>` 或外部链接。\n");
+        sb.append("3. 遇到多概念对比、分类或参数差异时，配合紧凑的 Markdown 表格（3~4 列以内，单元格简短）。\n");
         sb.append("4. 涉及 408 真题高频陷阱或易混点时，用 `> **408 避坑**：...` 单独点出。\n");
-        sb.append("5. 善用小标题、加粗关键词和要点列表，控制总篇幅精炼好读。\n\n");
+        sb.append("5. 禁止用简陋的字符画替代配图；文字精炼好读，适合手机竖屏阅读。\n\n");
         sb.append("【当前复习卡片】\n");
         sb.append("科目：").append(ctx.subject()).append("\n");
         sb.append("标题：").append(ctx.title()).append("\n");
