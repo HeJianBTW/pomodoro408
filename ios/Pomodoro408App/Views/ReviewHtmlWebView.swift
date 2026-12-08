@@ -483,6 +483,7 @@ struct ReviewTabBarGeometry: UIViewRepresentable {
 
                 guard !view.isHidden,
                       modelAlpha > 0.01,
+                      presAlpha > 0.01,
                       !isFadingOut,
                       !view.frame.isEmpty,
                       tabBar.bounds.insetBy(dx: -0.5, dy: -0.5).contains(view.frame) else {
@@ -490,6 +491,7 @@ struct ReviewTabBarGeometry: UIViewRepresentable {
                 }
 
                 let modelFrame = view.convert(view.bounds, to: self)
+                guard modelFrame.width >= 36, modelFrame.height >= 36 else { continue }
                 let effectiveFrame: CGRect
                 if let presFrameInBar = view.layer.presentation()?.frame, !presFrameInBar.isEmpty {
                     let presFrame = tabBar.convert(presFrameInBar, to: self)
@@ -497,17 +499,18 @@ struct ReviewTabBarGeometry: UIViewRepresentable {
                 } else {
                     effectiveFrame = modelFrame
                 }
-                let isCompactLeft = effectiveFrame.maxX <= buttonLeft - 12
+                let isCompactLeft = effectiveFrame.width <= effectiveFrame.height * 1.6
+                    && effectiveFrame.maxX <= buttonLeft - 12
                 visibleControls.append((view, effectiveFrame, isCompactLeft))
             }
 
             lastSubViewOpacities = nextOpacities
             fadingOutViews = nextFadingOut
 
-            // If a compact minimized control on the left is visible, prefer it immediately
-            // even while the wide pill is still finishing its fade/collapse.
+            // Only pick a compact left control when no full-width tab bar pill remains solidly visible.
+            let hasSolidWideBar = visibleControls.contains { !$0.isCompactLeft && $0.frame.maxX > buttonLeft - 12 }
             let chosen: (view: UIView, frame: CGRect, isCompactLeft: Bool)?
-            if let compact = visibleControls.first(where: { $0.isCompactLeft }) {
+            if !hasSolidWideBar, let compact = visibleControls.first(where: { $0.isCompactLeft }) {
                 chosen = compact
             } else {
                 chosen = visibleControls.max { $0.frame.width < $1.frame.width }
@@ -728,12 +731,12 @@ struct QaInlineSvgWebView: UIViewRepresentable {
               """
             : """
               --fg: #18181b;
-              --muted: #6e737c;
-              --accent: #2563eb;
+              --muted: #52525b;
+              --accent: #1d4ed8;
               --accent-bg: #eaf1fe;
-              --green: #16a34a;
+              --green: #15803d;
               --green-bg: #e8f6ec;
-              --amber: #d97706;
+              --amber: #92400e;
               --amber-bg: #fef3c7;
               --stroke: #27272a;
               --grid: rgba(0, 0, 0, 0.08);

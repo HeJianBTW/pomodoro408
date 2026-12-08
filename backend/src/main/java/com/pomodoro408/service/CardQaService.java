@@ -242,7 +242,7 @@ public class CardQaService {
         sb.append("     绿色块 `fill=\"var(--green-bg)\"` 配字 `fill=\"var(--green)\"`；\n");
         sb.append("     琥珀块 `fill=\"var(--amber-bg)\"` 配字 `fill=\"var(--amber)\"`。\n");
         sb.append("   - 安全限制：仅用静态矢量元素（rect/circle/line/path/polygon/text/g/defs/marker），严禁 `<script>`、`<style>`、`<image>`、事件属性、`<foreignObject>` 或外部链接。\n");
-        sb.append("3. 关键计算公式可用 ` ```math ` 单独成块展示；多概念对比优先用紧凑 Markdown 表格（3~4 列以内）。\n");
+        sb.append("3. 关键计算公式可用 ` ```math ` 单独成块展示，必须用纯文本与 Unicode 数学符号（如 `×`、`÷`、`≤`、`≥`、`∑`、`→`），严禁输出 `\\frac` 等原始 LaTeX 命令；多概念对比优先用紧凑 Markdown 表格（3~4 列以内）。\n");
         sb.append("4. 涉及 408 真题高频陷阱或易混点时，用 `> **408 避坑**：...` 单独点出。\n");
         sb.append("5. 禁止用简陋的字符画替代配图；文字精炼好读，适合手机竖屏阅读。\n\n");
         sb.append("【当前复习卡片】\n");

@@ -810,28 +810,17 @@ struct KnowledgeMapView: View {
                     reduceMotion: reduceMotion
                 ) {
                     ZStack(alignment: .topLeading) {
-                        Canvas { context, _ in
-                            for edge in layout.edges {
-                                var path = Path()
-                                let midX = (edge.start.x + edge.end.x) / 2
-                                path.move(to: edge.start)
-                                path.addCurve(
-                                    to: edge.end,
-                                    control1: CGPoint(x: midX, y: edge.start.y),
-                                    control2: CGPoint(x: midX, y: edge.end.y)
-                                )
-                                context.stroke(
-                                    path,
-                                    with: .color(mindEdgeColor(for: edge.state)),
+                        ForEach(layout.edges) { edge in
+                            NotebookBranchCurve(start: edge.start, end: edge.end)
+                                .stroke(
+                                    mindEdgeColor(for: edge.state),
                                     style: StrokeStyle(
                                         lineWidth: edge.state == .unlearned ? 1.1 : 1.5,
                                         lineCap: .round
                                     )
                                 )
-                            }
+                                .allowsHitTesting(false)
                         }
-                        .frame(width: layout.contentWidth, height: layout.contentHeight)
-                        .allowsHitTesting(false)
 
                         ForEach(layout.items) { item in
                             mindNodeView(item, in: geo.size)
@@ -1078,8 +1067,8 @@ struct KnowledgeMapView: View {
             mindZoom = targetZoom
             mindPan = CGSize(width: targetX, height: targetY)
         }
-        if animated {
-            withAnimation(mapAnimation(mapSpring)) { apply() }
+        if animated && !reduceMotion {
+            withAnimation(mapSpring) { apply() }
         } else {
             apply()
         }
@@ -1335,8 +1324,8 @@ private struct MindMapViewportContainer<Content: View>: View {
         self.content = content()
     }
 
-    @State private var dragDelta: CGSize = .zero
-    @State private var pinchDelta: CGFloat = 1.0
+    @GestureState private var dragDelta: CGSize = .zero
+    @GestureState private var pinchDelta: CGFloat = 1.0
 
     var body: some View {
         let effectiveScale = min(1.5, max(0.52, zoom * pinchDelta))
@@ -1351,36 +1340,24 @@ private struct MindMapViewportContainer<Content: View>: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .contentShape(Rectangle())
             .gesture(
-                DragGesture(minimumDistance: 3)
-                    .onChanged { value in
-                        dragDelta = value.translation
+                DragGesture(minimumDistance: 8)
+                    .updating($dragDelta) { value, state, _ in
+                        state = value.translation
                     }
                     .onEnded { value in
-                        let baseX = pan.width + value.translation.width
-                        let baseY = pan.height + value.translation.height
-                        let extraX = (value.predictedEndTranslation.width - value.translation.width) * 0.32
-                        let extraY = (value.predictedEndTranslation.height - value.translation.height) * 0.32
-                        let clampedExtraX = min(160, max(-160, extraX))
-                        let clampedExtraY = min(160, max(-160, extraY))
-
-                        pan = CGSize(width: baseX, height: baseY)
-                        dragDelta = .zero
-
-                        if !reduceMotion && (abs(clampedExtraX) > 4 || abs(clampedExtraY) > 4) {
-                            withAnimation(.easeOut(duration: 0.26)) {
-                                pan = CGSize(width: baseX + clampedExtraX, height: baseY + clampedExtraY)
-                            }
-                        }
+                        pan = CGSize(
+                            width: pan.width + value.translation.width,
+                            height: pan.height + value.translation.height
+                        )
                     }
             )
             .simultaneousGesture(
                 MagnifyGesture()
-                    .onChanged { value in
-                        pinchDelta = value.magnification
+                    .updating($pinchDelta) { value, state, _ in
+                        state = value.magnification
                     }
                     .onEnded { value in
                         zoom = min(1.5, max(0.52, zoom * value.magnification))
-                        pinchDelta = 1.0
                     }
             )
     }

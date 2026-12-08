@@ -830,6 +830,7 @@ private struct ReviewCardQaSheet: View {
     @State private var expandedSvg: QaExpandedSvgItem?
     @State private var activeStreamTask: Task<Void, Never>?
     @FocusState private var isInputFocused: Bool
+    @Namespace private var svgZoomNamespace
 
     init(card: LocalReviewCard, messages: Binding<[AppCoordinator.CardQaMessage]>) {
         self.card = card
@@ -928,7 +929,12 @@ private struct ReviewCardQaSheet: View {
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
         .sheet(item: $expandedSvg) { item in
-            QaSvgFullscreenSheet(item: item)
+            if #available(iOS 18.0, *), !reduceMotion {
+                QaSvgFullscreenSheet(item: item)
+                    .navigationTransition(.zoom(sourceID: item.sourceId, in: svgZoomNamespace))
+            } else {
+                QaSvgFullscreenSheet(item: item)
+            }
         }
         .task(id: cardCacheKey) {
             await loadSuggestedQuestions()
@@ -1052,8 +1058,10 @@ private struct ReviewCardQaSheet: View {
             QaMarkdownView(
                 markdown: content,
                 isStreaming: isStreaming,
-                onTapSvg: { title, svg, ratio in
-                    expandedSvg = QaExpandedSvgItem(title: title, sanitizedSvg: svg, aspectRatio: ratio)
+                svgZoomNamespace: svgZoomNamespace,
+                reduceMotion: reduceMotion,
+                onTapSvg: { sourceId, title, svg, ratio in
+                    expandedSvg = QaExpandedSvgItem(sourceId: sourceId, title: title, sanitizedSvg: svg, aspectRatio: ratio)
                 }
             )
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1079,11 +1087,13 @@ private struct ReviewCardQaSheet: View {
                             }
                         }
                         .foregroundStyle(copiedMessageId == messageId ? accent : Color.secondary)
-                        .padding(.vertical, 4)
+                        .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("复制回答")
                 }
+                .padding(.top, -8)
             }
         }
     }
@@ -1287,10 +1297,11 @@ private struct ReviewCardQaSheet: View {
 }
 
 private struct QaExpandedSvgItem: Identifiable {
-    let id = UUID()
+    let sourceId: String
     let title: String?
     let sanitizedSvg: String
     let aspectRatio: CGFloat
+    var id: String { sourceId }
 }
 
 private struct QaThinkingDot: View {
@@ -1299,18 +1310,26 @@ private struct QaThinkingDot: View {
     @State private var pulse = false
 
     var body: some View {
-        Circle()
-            .fill(accent)
-            .frame(width: 10, height: 10)
-            .scaleEffect(reduceMotion ? 1.0 : (pulse ? 1.28 : 0.78))
-            .opacity(reduceMotion ? 0.75 : (pulse ? 1.0 : 0.42))
-            .onAppear {
-                guard !reduceMotion else { return }
-                withAnimation(.easeInOut(duration: 0.75).repeatForever(autoreverses: true)) {
-                    pulse = true
-                }
+        HStack(spacing: 8) {
+            Circle()
+                .fill(accent)
+                .frame(width: 10, height: 10)
+                .scaleEffect(reduceMotion ? 1.0 : (pulse ? 1.28 : 0.78))
+                .opacity(reduceMotion ? 0.75 : (pulse ? 1.0 : 0.42))
+            if reduceMotion {
+                Text("思考中…")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
-            .accessibilityLabel("正在生成回答")
+        }
+        .onAppear {
+            guard !reduceMotion else { return }
+            withAnimation(.easeInOut(duration: 0.75).repeatForever(autoreverses: true)) {
+                pulse = true
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("正在生成回答")
     }
 }
 
@@ -1318,25 +1337,28 @@ private struct QaSvgFullscreenSheet: View {
     let item: QaExpandedSvgItem
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var scale: CGFloat = 1.0
-    @State private var pinchDelta: CGFloat = 1.0
+    @GestureState private var pinchDelta: CGFloat = 1.0
 
     var body: some View {
         let canvas = colorScheme == .dark ? MonolithPalette.graphiteCanvas : Color(uiColor: .systemBackground)
+        let currentScale = min(2.6, max(1.0, scale * pinchDelta))
         NavigationStack {
             GeometryReader { geo in
                 ScrollView([.horizontal, .vertical], showsIndicators: false) {
                     QaInlineSvgWebView(rawSvg: item.sanitizedSvg, colorScheme: colorScheme)
                         .aspectRatio(item.aspectRatio, contentMode: .fit)
-                        .frame(width: max(280, geo.size.width - 32) * min(2.6, max(1.0, scale * pinchDelta)))
+                        .frame(width: max(280, geo.size.width - 32) * currentScale)
                         .padding(16)
                 }
                 .simultaneousGesture(
                     MagnifyGesture()
-                        .onChanged { value in pinchDelta = value.magnification }
+                        .updating($pinchDelta) { value, state, _ in
+                            state = value.magnification
+                        }
                         .onEnded { value in
                             scale = min(2.6, max(1.0, scale * value.magnification))
-                            pinchDelta = 1.0
                         }
                 )
             }
@@ -1345,6 +1367,39 @@ private struct QaSvgFullscreenSheet: View {
             .navigationTitle(item.title ?? "图解")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItemGroup(placement: .bottomBar) {
+                    Button {
+                        withAnimation(reduceMotion ? .none : .easeOut(duration: 0.18)) {
+                            scale = max(1.0, scale - 0.4)
+                        }
+                    } label: {
+                        Image(systemName: "minus.magnifyingglass")
+                    }
+                    .disabled(scale <= 1.01)
+                    .accessibilityLabel("缩小图解")
+
+                    Spacer()
+
+                    Button("复原") {
+                        withAnimation(reduceMotion ? .none : .easeOut(duration: 0.18)) {
+                            scale = 1.0
+                        }
+                    }
+                    .font(.caption.weight(.medium))
+                    .disabled(scale <= 1.01)
+
+                    Spacer()
+
+                    Button {
+                        withAnimation(reduceMotion ? .none : .easeOut(duration: 0.18)) {
+                            scale = min(2.6, scale + 0.4)
+                        }
+                    } label: {
+                        Image(systemName: "plus.magnifyingglass")
+                    }
+                    .disabled(scale >= 2.59)
+                    .accessibilityLabel("放大图解")
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("完成") { dismiss() }
                 }
@@ -1358,7 +1413,9 @@ private struct QaMarkdownView: View {
     @Environment(\.displayScale) private var displayScale
     let markdown: String
     var isStreaming = false
-    var onTapSvg: ((String?, String, CGFloat) -> Void)? = nil
+    let svgZoomNamespace: Namespace.ID
+    let reduceMotion: Bool
+    var onTapSvg: ((String, String?, String, CGFloat) -> Void)? = nil
 
     private enum CalloutKind {
         case summary
@@ -1460,9 +1517,10 @@ private struct QaMarkdownView: View {
         let cardSurface = colorScheme == .dark
             ? MonolithPalette.graphiteCard
             : Color(uiColor: .systemBackground)
+        let sourceId = ReviewHtmlWebView.documentId(contentId: "qa-svg", html: sanitizedSvg)
 
         return Button {
-            onTapSvg?(title, sanitizedSvg, aspectRatio)
+            onTapSvg?(sourceId, title, sanitizedSvg, aspectRatio)
         } label: {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .center, spacing: 8) {
@@ -1494,6 +1552,8 @@ private struct QaMarkdownView: View {
             )
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(title.map { "放大图解：\($0)" } ?? "放大图解")
+        .modifier(SvgCardZoomSource(sourceId: sourceId, namespace: svgZoomNamespace, reduceMotion: reduceMotion))
     }
 
     private func formulaCard(_ expr: String) -> some View {
@@ -1503,7 +1563,7 @@ private struct QaMarkdownView: View {
 
         return ScrollView(.horizontal, showsIndicators: false) {
             Text(expr)
-                .font(.system(size: 14, weight: .medium, design: .monospaced))
+                .font(.system(.callout, design: .monospaced))
                 .foregroundStyle(.primary)
                 .fixedSize(horizontal: true, vertical: false)
                 .padding(.horizontal, 14)
@@ -1880,6 +1940,23 @@ private struct QaMarkdownView: View {
         flushQuote()
         flushParagraph()
         return blocks
+    }
+}
+
+private struct SvgCardZoomSource: ViewModifier {
+    let sourceId: String
+    let namespace: Namespace.ID
+    let reduceMotion: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *), !reduceMotion {
+            content.matchedTransitionSource(id: sourceId, in: namespace) { config in
+                config.clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            }
+        } else {
+            content
+        }
     }
 }
 
