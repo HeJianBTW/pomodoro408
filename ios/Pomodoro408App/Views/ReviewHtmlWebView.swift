@@ -409,6 +409,7 @@ struct ReviewTabBarGeometry: UIViewRepresentable {
         private weak var controller: UITabBarController?
         private var displayLink: CADisplayLink?
         private var lastPlacement: ReviewTabBarPlacement?
+        private var lastSubViewOpacities: [ObjectIdentifier: Float] = [:]
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
@@ -423,6 +424,7 @@ struct ReviewTabBarGeometry: UIViewRepresentable {
         func stopObserving() {
             displayLink?.invalidate()
             displayLink = nil
+            lastSubViewOpacities.removeAll()
         }
 
         @objc private func updatePlacement() {
@@ -451,20 +453,32 @@ struct ReviewTabBarGeometry: UIViewRepresentable {
             let barFrame = tabBar.convert(tabBar.bounds, to: window)
             guard barFrame.maxY >= window.bounds.maxY - window.safeAreaInsets.bottom else { return nil }
 
-            // The pill and circle are both in the bar's view hierarchy. UIKit cross-fades
-            // them during minimization; read the presentation opacity with a 0.25 threshold
-            // so we switch as soon as the collapse begins instead of waiting for alpha == 0.
-            let visibleControl = tabBar.subviews.lazy
+            // Prefer the model layer (view.alpha / view.frame) so we detect tab bar
+            // minimization on frame 0 of UIKit's animation instead of waiting for the
+            // presentation opacity to fade out. Also exclude views actively fading out
+            // via CAAnimation (presentation opacity strictly decreasing below 0.88).
+            var nextOpacities: [ObjectIdentifier: Float] = [:]
+            let visibleControl = tabBar.subviews
                 .filter { view in
-                    let effectiveAlpha = view.layer.presentation()?.opacity ?? Float(view.alpha)
-                    return !view.isHidden && effectiveAlpha > 0.25 && !view.frame.isEmpty
+                    let id = ObjectIdentifier(view)
+                    let modelAlpha = Float(view.alpha)
+                    let presAlpha = view.layer.presentation()?.opacity ?? modelAlpha
+                    let prevAlpha = lastSubViewOpacities[id] ?? presAlpha
+                    nextOpacities[id] = presAlpha
+
+                    let isFadingOut = presAlpha < prevAlpha - 0.005 && presAlpha < 0.88
+                    return !view.isHidden
+                        && modelAlpha > 0.01
+                        && !isFadingOut
+                        && !view.frame.isEmpty
                         && tabBar.bounds.insetBy(dx: -0.5, dy: -0.5).contains(view.frame)
                 }
                 .max { $0.frame.width < $1.frame.width }
+            lastSubViewOpacities = nextOpacities
             guard let visibleControl else { return nil }
             let frame = visibleControl.convert(visibleControl.bounds, to: self)
             let buttonLeft = bounds.maxX - trailingInset - buttonDiameter
-            let isInline = frame.width <= frame.height * 1.4 && frame.maxX <= buttonLeft - 12
+            let isInline = frame.maxX <= buttonLeft - 12
             let bottom = isInline ? frame.midY + buttonDiameter / 2 : frame.minY - 12
             return ReviewTabBarPlacement(bottomInset: max(0, (bounds.maxY - bottom).rounded()), isInline: isInline)
         }
