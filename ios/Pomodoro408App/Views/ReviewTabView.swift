@@ -671,7 +671,7 @@ private struct ReviewQaFloatingButton: View {
         let anim: Animation? = animate
             ? (newPlacement?.isInline == true
                 ? .spring(response: 0.19, dampingFraction: 0.90)
-                : .spring(response: 0.18, dampingFraction: 0.92))
+                : .spring(response: 0.14, dampingFraction: 0.94))
             : nil
         withAnimation(anim) {
             if reduceMotion && changedRows && placement != nil {

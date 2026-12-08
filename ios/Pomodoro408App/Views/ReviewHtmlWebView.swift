@@ -483,7 +483,6 @@ struct ReviewTabBarGeometry: UIViewRepresentable {
 
                 guard !view.isHidden,
                       modelAlpha > 0.01,
-                      presAlpha > 0.01,
                       !isFadingOut,
                       !view.frame.isEmpty,
                       tabBar.bounds.insetBy(dx: -0.5, dy: -0.5).contains(view.frame) else {
@@ -492,8 +491,20 @@ struct ReviewTabBarGeometry: UIViewRepresentable {
 
                 let modelFrame = view.convert(view.bounds, to: self)
                 guard modelFrame.width >= 36, modelFrame.height >= 36 else { continue }
+
+                let modelIsCompactLeft = modelFrame.width <= modelFrame.height * 1.6
+                    && modelFrame.maxX <= buttonLeft - 12
+                // Require visible presentation opacity only for compact-left candidates so an
+                // expanding wide pill (modelAlpha == 1 at t=0) lifts the FAB on frame 0 with zero overlap.
+                if modelIsCompactLeft && presAlpha <= 0.01 {
+                    continue
+                }
+
                 let effectiveFrame: CGRect
-                if let presFrameInBar = view.layer.presentation()?.frame, !presFrameInBar.isEmpty {
+                if !modelIsCompactLeft && modelFrame.maxX > buttonLeft - 12 {
+                    // Expanding or expanded wide pill: use model frame immediately so FAB rises ahead of it.
+                    effectiveFrame = modelFrame
+                } else if let presFrameInBar = view.layer.presentation()?.frame, !presFrameInBar.isEmpty {
                     let presFrame = tabBar.convert(presFrameInBar, to: self)
                     effectiveFrame = presFrame.maxX < modelFrame.maxX ? presFrame : modelFrame
                 } else {
