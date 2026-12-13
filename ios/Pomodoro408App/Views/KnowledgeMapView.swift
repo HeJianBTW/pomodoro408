@@ -516,7 +516,8 @@ struct KnowledgeMapView: View {
     }
 
     private var emptyLitState: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: 10) {
+            SumiCharacterView(mood: .resting, size: 64)
             Text("当前科目还没有点亮的考点")
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(.secondary)

@@ -51,11 +51,18 @@ struct HistoryTabView: View {
                 MonolithCanvasBackground()
 
                 if allGroups.isEmpty {
-                    ContentUnavailableView(
-                        "暂无记录",
-                        systemImage: "stopwatch",
-                        description: Text("去计时页开始一段正计时，或点右上角手动补录")
-                    )
+                    VStack(spacing: 12) {
+                        SumiCharacterView(mood: .sleeping, size: 84)
+                        Text("暂无记录")
+                            .font(.headline)
+                            .foregroundStyle(.primary)
+                        Text("去计时页开始一段正计时，或点右上角手动补录")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 36)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     ScrollView(showsIndicators: false) {
                         LazyVStack(alignment: .leading, spacing: 18) {
@@ -77,7 +84,8 @@ struct HistoryTabView: View {
                             }
 
                             if groups.isEmpty, let selectedDay {
-                                VStack(spacing: 8) {
+                                VStack(spacing: 10) {
+                                    SumiCharacterView(mood: .resting, size: 58)
                                     Text("\(selectedDay) 暂无专注记录")
                                         .font(.subheadline)
                                         .foregroundStyle(.secondary)

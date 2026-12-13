@@ -31,6 +31,8 @@ struct TimerTabView: View {
     @State private var summaryNote: String = ""
     @State private var summaryError: String?
     @State private var summaryEndedAt: Date = Date()
+    @State private var celebrationBannerText: String?
+    @State private var celebrationTask: Task<Void, Never>?
 
     private var todayTotalSeconds: Int {
         let today = UtcTimestamp.localCalendarDateString(Date(), timeZone: .current)
@@ -73,6 +75,25 @@ struct TimerTabView: View {
                     .padding(.top, 12)
                     .padding(.bottom, 28)
                 }
+
+                if let celebrationBannerText {
+                    VStack {
+                        HStack(spacing: 10) {
+                            SumiCharacterView(mood: .celebrating, size: 36)
+                            Text(celebrationBannerText)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.primary)
+                        }
+                        .padding(.leading, 10)
+                        .padding(.trailing, 16)
+                        .padding(.vertical, 8)
+                        .monolithGlassCard(cornerRadius: 24)
+                        .padding(.top, 8)
+                        Spacer()
+                    }
+                    .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+                    .allowsHitTesting(false)
+                }
             }
             .toolbar(.hidden, for: .navigationBar)
             .sheet(isPresented: Binding(
@@ -91,12 +112,14 @@ struct TimerTabView: View {
                     note: $summaryNote,
                     errorMessage: $summaryError,
                     onSave: { noteToSave in
+                        let savedSeconds = coordinator.elapsedSeconds(at: summaryEndedAt)
                         if let err = coordinator.finishStopwatch(summaryNote: noteToSave, endedAt: summaryEndedAt) {
                             summaryError = err
                         } else {
                             summaryNote = ""
                             summaryError = nil
                             showSummarySheet = false
+                            showSaveCelebration(seconds: savedSeconds)
                         }
                     },
                     onDiscard: {
@@ -477,6 +500,21 @@ struct TimerTabView: View {
     private func statusHeadline(for active: ActiveTimerState?) -> String {
         guard let active else { return coordinator.selectedTaskName }
         return CustomTaskResolver.displayName(topicTag: active.topicTag, subject: active.subject)
+    }
+
+    private func showSaveCelebration(seconds: Int) {
+        celebrationTask?.cancel()
+        let formatted = MonolithDurationFormatter.compactChinese(seconds: seconds)
+        withAnimation(reduceMotion ? .easeInOut(duration: 0.15) : .spring(response: 0.34, dampingFraction: 0.82)) {
+            celebrationBannerText = "已记录 \(formatted)"
+        }
+        celebrationTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(2100))
+            guard !Task.isCancelled else { return }
+            withAnimation(reduceMotion ? .easeInOut(duration: 0.15) : .easeOut(duration: 0.25)) {
+                celebrationBannerText = nil
+            }
+        }
     }
 }
 

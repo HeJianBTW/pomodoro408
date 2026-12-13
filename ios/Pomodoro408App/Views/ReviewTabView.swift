@@ -331,7 +331,7 @@ struct ReviewTabView: View {
     private func pendingDeckArea(partitions: DeckPartitions, topInset: CGFloat) -> some View {
         if partitions.totalReviewCount == 0 {
             emptyStateCard(
-                icon: "sparkles.rectangle.stack",
+                mood: .sleeping,
                 title: "还没有图文复习卡片",
                 subtitle: "从笔记库导入或生成复习卡，同步后会出现在这里。"
             )
@@ -340,7 +340,7 @@ struct ReviewTabView: View {
             .padding(.bottom, 14)
         } else if partitions.pending.isEmpty {
             emptyStateCard(
-                icon: "checkmark.circle.fill",
+                mood: .celebrating,
                 title: "今日复习已清零",
                 subtitle: "全部 \(partitions.totalReviewCount) 张 408 卡片已完成复习。",
                 actionTitle: "全部重刷一遍"
@@ -419,7 +419,7 @@ struct ReviewTabView: View {
         return ScrollView {
             if reviewed.isEmpty {
                 emptyStateCard(
-                    icon: "tray",
+                    mood: .resting,
                     title: "还没有已复习的卡片",
                     subtitle: "在「待复习」里看完后向右滑，卡片会归档到这里。"
                 )
@@ -546,7 +546,7 @@ struct ReviewTabView: View {
     }
 
     private func emptyStateCard(
-        icon: String,
+        mood: SumiCharacterView.Mood,
         title: String,
         subtitle: String,
         actionTitle: String? = nil,
@@ -554,9 +554,8 @@ struct ReviewTabView: View {
     ) -> some View {
         let accent = MonolithPalette.accent(for: colorScheme)
         return VStack(spacing: 12) {
-            Image(systemName: icon)
-                .font(.system(size: 38, weight: .light))
-                .foregroundStyle(accent)
+            SumiCharacterView(mood: mood, size: 84)
+                .padding(.bottom, 2)
 
             Text(title)
                 .font(.headline)
@@ -854,10 +853,16 @@ private struct ReviewCardQaSheet: View {
                             cardContextBanner(accent: accent)
 
                             if messages.isEmpty && !isLoading {
-                                if !suggestedQuestions.isEmpty {
-                                    quickPromptsSection(accent: accent)
-                                        .transition(.opacity)
+                                VStack(spacing: 16) {
+                                    SumiCharacterView(mood: .resting, size: 58)
+                                        .padding(.top, 10)
+
+                                    if !suggestedQuestions.isEmpty {
+                                        quickPromptsSection(accent: accent)
+                                            .transition(.opacity)
+                                    }
                                 }
+                                .frame(maxWidth: .infinity)
                             } else {
                                 ForEach(messages) { msg in
                                     messageRow(msg, accent: accent)
@@ -1307,25 +1312,14 @@ private struct QaExpandedSvgItem: Identifiable {
 private struct QaThinkingDot: View {
     let accent: Color
     let reduceMotion: Bool
-    @State private var pulse = false
 
     var body: some View {
         HStack(spacing: 8) {
-            Circle()
-                .fill(accent)
-                .frame(width: 10, height: 10)
-                .scaleEffect(reduceMotion ? 1.0 : (pulse ? 1.28 : 0.78))
-                .opacity(reduceMotion ? 0.75 : (pulse ? 1.0 : 0.42))
+            SumiCharacterView(mood: .thinking, size: 30)
             if reduceMotion {
                 Text("思考中…")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-            }
-        }
-        .onAppear {
-            guard !reduceMotion else { return }
-            withAnimation(.easeInOut(duration: 0.75).repeatForever(autoreverses: true)) {
-                pulse = true
             }
         }
         .accessibilityElement(children: .ignore)
