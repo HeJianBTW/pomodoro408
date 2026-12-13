@@ -384,6 +384,7 @@ struct ReviewTabBarPlacement: Equatable {
 struct ReviewTabBarGeometry: UIViewRepresentable {
     let buttonDiameter: CGFloat
     let trailingInset: CGFloat
+    let reduceMotion: Bool
     let onPlacementChanged: (ReviewTabBarPlacement?) -> Void
 
     func makeUIView(context: Context) -> Probe {
@@ -395,6 +396,7 @@ struct ReviewTabBarGeometry: UIViewRepresentable {
     func updateUIView(_ view: Probe, context: Context) {
         view.buttonDiameter = buttonDiameter
         view.trailingInset = trailingInset
+        view.reduceMotion = reduceMotion
         view.onPlacementChanged = onPlacementChanged
     }
 
@@ -405,13 +407,11 @@ struct ReviewTabBarGeometry: UIViewRepresentable {
     final class Probe: UIView {
         var buttonDiameter: CGFloat = 0
         var trailingInset: CGFloat = 0
+        var reduceMotion = false
         var onPlacementChanged: ((ReviewTabBarPlacement?) -> Void)?
         private weak var controller: UITabBarController?
         private var displayLink: CADisplayLink?
         private var lastPlacement: ReviewTabBarPlacement?
-        private var lastSubViewOpacities: [ObjectIdentifier: Float] = [:]
-        private var lastSubViewMaxX: [ObjectIdentifier: CGFloat] = [:]
-        private var fadingOutViews: Set<ObjectIdentifier> = []
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
@@ -426,9 +426,7 @@ struct ReviewTabBarGeometry: UIViewRepresentable {
         func stopObserving() {
             displayLink?.invalidate()
             displayLink = nil
-            lastSubViewOpacities.removeAll()
-            lastSubViewMaxX.removeAll()
-            fadingOutViews.removeAll()
+            lastPlacement = nil
         }
 
         @objc private func updatePlacement() {
@@ -457,95 +455,53 @@ struct ReviewTabBarGeometry: UIViewRepresentable {
             let barFrame = tabBar.convert(tabBar.bounds, to: window)
             guard barFrame.maxY >= window.bounds.maxY - window.safeAreaInsets.bottom else { return nil }
 
-            // Detect tab bar minimization on frame 0:
-            // 1. Check whether any compact left-side minimized control is already visible
-            //    (and not fading out), since UIKit may reveal the minimized circle before
-            //    hiding the wide pill.
-            // 2. Also inspect the presentation frame so a continuous platter shrink triggers
-            //    the moment the right side beneath the button clears.
-            var nextOpacities: [ObjectIdentifier: Float] = [:]
-            var nextMaxX: [ObjectIdentifier: CGFloat] = [:]
-            var nextFadingOut: Set<ObjectIdentifier> = []
             let buttonLeft = bounds.maxX - trailingInset - buttonDiameter
-            var visibleControls: [(view: UIView, frame: CGRect, isCompactLeft: Bool)] = []
-
-            for view in tabBar.subviews {
-                let id = ObjectIdentifier(view)
-                let modelAlpha = Float(view.alpha)
-                let presAlpha = view.layer.presentation()?.opacity ?? modelAlpha
-                let prevAlpha = lastSubViewOpacities[id] ?? presAlpha
-                nextOpacities[id] = presAlpha
-
-                let wasFadingOut = fadingOutViews.contains(id)
-                let isFadingIn = presAlpha > prevAlpha + 0.005 || presAlpha >= 0.99
-                let startedFadingOut = presAlpha < prevAlpha - 0.005 && presAlpha < 0.94
-                let isFadingOut = (wasFadingOut && !isFadingIn) || startedFadingOut
-                if isFadingOut {
-                    nextFadingOut.insert(id)
+            var wide: UIView?
+            var compact: UIView?
+            for view in tabBar.subviews where !view.isHidden && view.alpha > 0.01 {
+                let frame = view.convert(view.bounds, to: self)
+                guard frame.width >= 36, frame.height >= 36,
+                      tabBar.bounds.insetBy(dx: -0.5, dy: -0.5).contains(view.frame) else { continue }
+                if frame.width > frame.height * 1.6 && frame.maxX > buttonLeft - 12 {
+                    wide = view
+                } else if abs(frame.width - frame.height) <= 2 && frame.maxX <= buttonLeft - 12 {
+                    compact = view
                 }
-
-                guard !view.isHidden,
-                      modelAlpha > 0.01,
-                      !isFadingOut,
-                      !view.frame.isEmpty,
-                      tabBar.bounds.insetBy(dx: -0.5, dy: -0.5).contains(view.frame) else {
-                    continue
-                }
-
-                let modelFrame = view.convert(view.bounds, to: self)
-                guard modelFrame.width >= 36, modelFrame.height >= 36 else { continue }
-
-                let presFrame: CGRect? = {
-                    guard let presInBar = view.layer.presentation()?.frame, !presInBar.isEmpty else { return nil }
-                    return tabBar.convert(presInBar, to: self)
-                }()
-                let currentMaxX = presFrame?.maxX ?? modelFrame.maxX
-                let prevMaxX = lastSubViewMaxX[id] ?? currentMaxX
-                nextMaxX[id] = currentMaxX
-
-                let isExpandingRight = currentMaxX > prevMaxX + 0.5
-                let modelIsCompactLeft = modelFrame.width <= modelFrame.height * 1.6
-                    && modelFrame.maxX <= buttonLeft - 12
-
-                // Require visible presentation opacity for compact-left candidates,
-                // while allowing an expanding wide pill (modelAlpha == 1 at t=0) through immediately.
-                if modelIsCompactLeft && presAlpha <= 0.01 {
-                    continue
-                }
-
-                let effectiveFrame: CGRect
-                if isExpandingRight {
-                    // Expanding back rightward: immediately report the wide target frame so FAB lifts on frame 0.
-                    effectiveFrame = modelFrame.maxX >= currentMaxX ? modelFrame : (presFrame ?? modelFrame)
-                } else if let presFrame, presFrame.maxX < modelFrame.maxX {
-                    // Shrinking leftward: track presentation frame directly so FAB drops the instant the right side clears.
-                    effectiveFrame = presFrame
-                } else {
-                    effectiveFrame = modelFrame
-                }
-
-                let isCompactLeft = !isExpandingRight
-                    && effectiveFrame.maxX <= buttonLeft - 12
-                visibleControls.append((view, effectiveFrame, isCompactLeft))
             }
-
-            lastSubViewOpacities = nextOpacities
-            lastSubViewMaxX = nextMaxX
-            fadingOutViews = nextFadingOut
-
-            // Only pick a compact left control when no full-width tab bar pill remains solidly visible.
-            let hasSolidWideBar = visibleControls.contains { !$0.isCompactLeft && $0.frame.maxX > buttonLeft - 12 }
-            let chosen: (view: UIView, frame: CGRect, isCompactLeft: Bool)?
-            if !hasSolidWideBar, let compact = visibleControls.first(where: { $0.isCompactLeft }) {
-                chosen = compact
-            } else {
-                chosen = visibleControls.max { $0.frame.width < $1.frame.width }
+            let bottom: CGFloat
+            let isInline: Bool
+            switch (wide, compact) {
+            case let (bar?, circle?):
+                let start = bar.convert(bar.bounds, to: self).minY - 12
+                let end = circle.convert(circle.bounds, to: self).midY + buttonDiameter / 2
+                let fraction = collapseProgress(wide: bar, compact: circle, index: controller.selectedIndex)
+                isInline = fraction >= 0.5
+                bottom = reduceMotion ? (isInline ? end : start) : start + (end - start) * fraction
+            case let (bar?, nil):
+                bottom = bar.convert(bar.bounds, to: self).minY - 12
+                isInline = false
+            case let (nil, circle?):
+                bottom = circle.convert(circle.bounds, to: self).midY + buttonDiameter / 2
+                isInline = true
+            case (nil, nil):
+                return nil
             }
-            guard let chosen else { return nil }
-            let frame = chosen.frame
-            let isInline = chosen.isCompactLeft
-            let bottom = isInline ? frame.midY + buttonDiameter / 2 : frame.minY - 12
-            return ReviewTabBarPlacement(bottomInset: max(0, (bounds.maxY - bottom).rounded()), isInline: isInline)
+            return ReviewTabBarPlacement(bottomInset: max(0, bounds.maxY - bottom), isInline: isInline)
+        }
+
+        // 两个底栏容器在转场期间都可见，选中项的高亮才随手势移动。
+        private func collapseProgress(wide: UIView, compact: UIView, index: Int) -> CGFloat {
+            guard let row = wide.subviews.first(where: {
+                $0.bounds.width == wide.bounds.width && $0.subviews.indices.contains(index)
+            }), let highlight = wide.subviews.first(where: {
+                $0.bounds.width > 0 && $0.bounds.width < wide.bounds.width && !$0.isHidden
+            }) else { return lastPlacement?.isInline == true ? 1 : 0 }
+            let item = row.subviews[index]
+            let expanded = item.convert(item.bounds, to: wide).minX
+            let collapsed = compact.convert(compact.bounds, to: wide).minX
+            let edge = (highlight.layer.presentation()?.frame ?? highlight.frame).minX
+            guard expanded > collapsed else { return 0 }
+            return min(1, max(0, (expanded - edge) / (expanded - collapsed)))
         }
     }
 }

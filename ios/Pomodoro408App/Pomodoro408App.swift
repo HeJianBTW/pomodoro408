@@ -35,6 +35,8 @@ struct Pomodoro408App: App {
         let args = ProcessInfo.processInfo.arguments
         if args.contains("-openReviewTab") {
             coordinator.selectedTab = .review
+        } else if args.contains("-openHistoryTab") {
+            coordinator.selectedTab = .history
         } else if args.contains("-openMapTab") {
             coordinator.selectedTab = .stats
         }

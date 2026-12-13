@@ -647,6 +647,7 @@ private struct ReviewQaFloatingButton: View {
                 ReviewTabBarGeometry(
                     buttonDiameter: diameter,
                     trailingInset: trailingInset,
+                    reduceMotion: reduceMotion,
                     onPlacementChanged: updatePlacement
                 )
                 .allowsHitTesting(false)
@@ -666,13 +667,7 @@ private struct ReviewQaFloatingButton: View {
     private func updatePlacement(_ newPlacement: ReviewTabBarPlacement?) {
         guard placement != newPlacement else { return }
         let changedRows = placement?.isInline != newPlacement?.isInline
-        let animate = changedRows && !reduceMotion
-        let anim: Animation? = animate
-            ? (newPlacement?.isInline == true
-                ? .spring(response: 0.19, dampingFraction: 0.90)
-                : .spring(response: 0.14, dampingFraction: 0.94))
-            : nil
-        withAnimation(anim) {
+        withAnimation(nil) {
             if reduceMotion && changedRows && placement != nil {
                 placementOpacity = 0
             }

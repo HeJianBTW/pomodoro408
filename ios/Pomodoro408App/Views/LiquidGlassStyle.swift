@@ -211,29 +211,31 @@ private struct MonolithZoomSheetModifier<ID: Hashable>: ViewModifier {
 struct MonolithClockText: View {
     let seconds: Int
 
-    private var hhmm: String {
-        let clamped = max(0, seconds)
+    private var clamped: Int { max(0, seconds) }
+    private var hasHours: Bool { clamped >= 3600 }
+
+    private var majorPart: String {
         let h = clamped / 3600
         let m = (clamped % 3600) / 60
-        return String(format: "%02d:%02d", h, m)
+        return h > 0 ? String(format: "%d:%02d", h, m) : String(format: "%02d", m)
     }
 
     private var ss: String {
-        let clamped = max(0, seconds)
-        return String(format: ":%02d", clamped % 60)
+        String(format: ":%02d", clamped % 60)
     }
 
     var body: some View {
+        let fontSize: CGFloat = hasHours ? 56 : 66
         HStack(alignment: .firstTextBaseline, spacing: 0) {
-            Text(hhmm)
-                .font(.system(size: 56, weight: .regular, design: .default))
+            Text(majorPart)
+                .font(.system(size: fontSize, weight: .regular, design: .default))
                 .foregroundStyle(.primary)
             Text(ss)
-                .font(.system(size: 56, weight: .light, design: .default))
+                .font(.system(size: fontSize, weight: .light, design: .default))
                 .foregroundStyle(.primary.opacity(0.46))
         }
         .monospacedDigit()
-        .tracking(-1.2)
+        .tracking(-1.4)
         .minimumScaleFactor(0.65)
         .lineLimit(1)
         .contentTransition(.numericText())

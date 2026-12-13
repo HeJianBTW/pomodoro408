@@ -7,7 +7,6 @@ struct TimerTabView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    @Namespace private var taskChipNamespace
     @Namespace private var timerControlNamespace
     @Namespace private var timerZoomNamespace
 
@@ -23,6 +22,9 @@ struct TimerTabView: View {
     @Query(filter: #Predicate<LocalStudyTask> { $0.syncStateRaw == "PENDING" })
     private var pendingTasks: [LocalStudyTask]
 
+    @Query(filter: #Predicate<LocalReviewCard> { $0.deletedAt == nil && $0.reviewStatusRaw != "REVIEWED" })
+    private var pendingReviewCards: [LocalReviewCard]
+
     @State private var showNewTaskAlert = false
     @State private var newTaskName: String = ""
     @State private var newTaskError: String?
@@ -30,16 +32,27 @@ struct TimerTabView: View {
     @State private var showSummarySheet = false
     @State private var summaryNote: String = ""
     @State private var summaryError: String?
+    @State private var summarySource: ActiveTimerState?
     @State private var summaryEndedAt: Date = Date()
+    @State private var summarySeconds = 0
     @State private var celebrationBannerText: String?
     @State private var celebrationTask: Task<Void, Never>?
+    @State private var jump = Date.distantPast
+    @State private var look = Date.distantPast
+    @State private var direction = 0.0
+    @State private var savedDuration: Int?
+    @Namespace private var taskSelection
 
-    private var todayTotalSeconds: Int {
+    private var todaySeconds: (total: Int, task: Int) {
         let today = UtcTimestamp.localCalendarDateString(Date(), timeZone: .current)
-        return sessions.reduce(0) { sum, session in
-            guard let started = try? UtcTimestamp.parse(session.startedAt) else { return sum }
+        return sessions.reduce(into: (total: 0, task: 0)) { sum, session in
+            guard let started = try? UtcTimestamp.parse(session.startedAt) else { return }
             let day = UtcTimestamp.localCalendarDateString(started, timeZone: .current)
-            return day == today ? sum + session.actualSeconds : sum
+            guard day == today else { return }
+            sum.total += session.actualSeconds
+            if CustomTaskResolver.displayName(topicTag: session.topicTag, subject: session.subject) == activeTaskDisplayName {
+                sum.task += session.actualSeconds
+            }
         }
     }
 
@@ -49,52 +62,48 @@ struct TimerTabView: View {
 
     var body: some View {
         NavigationStack {
-            ZStack {
-                MonolithCanvasBackground()
-
-                ScrollView(showsIndicators: false) {
-                    VStack(alignment: .leading, spacing: 16) {
-                        headerRow
-                            .padding(.horizontal, 20)
-                        taskChipsRow
-                        stopwatchCard
-                            .padding(.horizontal, 20)
-                        if let recent = recentSession {
-                            recentSessionCard(recent)
-                                .padding(.horizontal, 20)
-                        }
-                        if let msg = coordinator.lastStatusMessage, !msg.isEmpty {
-                            Text(msg)
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                                .frame(maxWidth: .infinity, alignment: .center)
-                                .padding(.horizontal, 20)
-                                .padding(.top, 4)
-                        }
-                    }
-                    .padding(.top, 12)
-                    .padding(.bottom, 28)
+            let timer = summarySource ?? coordinator.activeTimer
+            let today = todaySeconds
+            let pose: SumiTimerCompanion.Pose = timer == nil ? .idle : (timer?.state == .PAUSED ? .resting : .reading)
+            VStack(spacing: 0) {
+                headerRow(total: today.total)
+                    .padding(.horizontal, 22)
+                    .padding(.top, 10)
+                taskChipsRow
+                    .padding(.top, 18)
+                    .opacity(timer == nil ? 1 : 0)
+                    .disabled(timer != nil)
+                    .accessibilityHidden(timer != nil)
+                Button {
+                    guard Date().timeIntervalSince(jump) > 0.95 else { return }
+                    jump = Date()
+                } label: {
+                    SumiTimerCompanion(pose: pose, jump: jump, look: look, direction: direction)
+                        .frame(maxWidth: 285, maxHeight: 324)
+                        .contentShape(Rectangle())
                 }
-
-                if let celebrationBannerText {
-                    VStack {
-                        HStack(spacing: 10) {
-                            SumiCharacterView(mood: .celebrating, size: 36)
-                            Text(celebrationBannerText)
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.primary)
-                        }
-                        .padding(.leading, 10)
-                        .padding(.trailing, 16)
-                        .padding(.vertical, 8)
-                        .monolithGlassCard(cornerRadius: 24)
-                        .padding(.top, 8)
-                        Spacer()
+                .buttonStyle(.plain)
+                .allowsHitTesting(timer == nil)
+                .accessibilityLabel("和 Sumi 打招呼")
+                .accessibilityHidden(timer != nil)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                VStack(spacing: 20) {
+                    if let timer {
+                        activeTimerStage(timer)
+                    } else {
+                        startStage(seconds: today.task)
                     }
-                    .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
-                    .allowsHitTesting(false)
                 }
+                .padding(.horizontal, 22)
+                bottomQuickDock
+                    .padding(.vertical, 20)
+                    .opacity(timer == nil ? 1 : 0)
+                    .disabled(timer != nil)
+                    .accessibilityHidden(timer != nil)
             }
+            .background((colorScheme == .dark ? Color(red: 0.071, green: 0.078, blue: 0.09) : Color(white: 0.98)).ignoresSafeArea())
+            .animation(MonolithMotion.controlSpring(reduceMotion: reduceMotion), value: timer != nil)
+            .animation(MonolithMotion.controlSpring(reduceMotion: reduceMotion), value: timer?.state)
             .toolbar(.hidden, for: .navigationBar)
             .sheet(isPresented: Binding(
                 get: { coordinator.isSettingsPresented },
@@ -103,23 +112,29 @@ struct TimerTabView: View {
                 SettingsTabView()
                     .monolithZoomSheet(sourceID: "settingsGear", in: timerZoomNamespace)
             }
-            .sheet(isPresented: $showSummarySheet) {
+            .sheet(isPresented: $showSummarySheet, onDismiss: {
+                summarySource = nil
+                if let seconds = savedDuration {
+                    savedDuration = nil
+                    jump = Date()
+                    showSaveCelebration(seconds: seconds)
+                }
+            }) {
                 SessionSummarySheet(
                     taskName: activeTaskDisplayName,
-                    elapsedSeconds: coordinator.elapsedSeconds(at: summaryEndedAt),
-                    startedAt: coordinator.activeTimer?.startedAt ?? summaryEndedAt,
+                    elapsedSeconds: summarySeconds,
+                    startedAt: summarySource?.startedAt ?? summaryEndedAt,
                     endedAt: summaryEndedAt,
                     note: $summaryNote,
                     errorMessage: $summaryError,
                     onSave: { noteToSave in
-                        let savedSeconds = coordinator.elapsedSeconds(at: summaryEndedAt)
                         if let err = coordinator.finishStopwatch(summaryNote: noteToSave, endedAt: summaryEndedAt) {
                             summaryError = err
                         } else {
                             summaryNote = ""
                             summaryError = nil
                             showSummarySheet = false
-                            showSaveCelebration(seconds: savedSeconds)
+                            savedDuration = summarySeconds
                         }
                     },
                     onDiscard: {
@@ -134,6 +149,8 @@ struct TimerTabView: View {
                         coordinator.resumeTimer()
                     }
                 )
+                .monolithZoomSheet(sourceID: "summary", in: timerZoomNamespace)
+                .presentationDetents([.medium, .large])
             }
             .alert("新建任务", isPresented: $showNewTaskAlert) {
                 TextField("例如：VibeCoding、阅读、Java 面试", text: $newTaskName)
@@ -156,35 +173,39 @@ struct TimerTabView: View {
     }
 
     private var activeTaskDisplayName: String {
-        if let active = coordinator.activeTimer {
+        if let active = summarySource ?? coordinator.activeTimer {
             return CustomTaskResolver.displayName(topicTag: active.topicTag, subject: active.subject)
         }
         return coordinator.selectedTaskName
     }
 
-    private var headerRow: some View {
+    private func headerRow(total: Int) -> some View {
         HStack(alignment: .center) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("今天")
-                    .font(.custom("HiraMinProN-W3", size: 34, relativeTo: .largeTitle))
-                Text("已专注 \(MonolithDurationFormatter.compactChinese(seconds: todayTotalSeconds))")
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Sumi")
+                    .font(.system(.largeTitle, design: .rounded, weight: .bold))
+                    .tracking(-1.2)
+                Text("今日专注 " + MonolithDurationFormatter.compactChinese(seconds: total))
                     .font(.subheadline)
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
             }
             Spacer()
-            Button {
-                coordinator.isSettingsPresented = true
-            } label: {
-                Image(systemName: "gearshape")
-                    .font(.system(size: 17, weight: .medium))
-                    .foregroundStyle(.primary)
-                    .frame(width: 44, height: 44)
-                    .monolithGlassCircle(interactive: true)
+            HStack(spacing: 6) {
+                syncDotButton
+                Button {
+                    coordinator.isSettingsPresented = true
+                } label: {
+                    Image(systemName: "gearshape")
+                        .font(.system(size: 17, weight: .medium))
+                        .foregroundStyle(.primary)
+                        .frame(width: 44, height: 44)
+                        .monolithGlassCircle(interactive: true)
+                }
+                .buttonStyle(MonolithPressButtonStyle())
+                .monolithZoomSource(id: "settingsGear", in: timerZoomNamespace)
+                .accessibilityLabel("设置")
             }
-            .buttonStyle(MonolithPressButtonStyle())
-            .monolithZoomSource(id: "settingsGear", in: timerZoomNamespace)
-            .accessibilityLabel("设置")
         }
     }
 
@@ -194,234 +215,200 @@ struct TimerTabView: View {
         let activeFill = colorScheme == .dark ? Color(red: 0.95, green: 0.95, blue: 0.96) : Color(red: 0.11, green: 0.11, blue: 0.12)
         let activeForeground = colorScheme == .dark ? Color(red: 0.08, green: 0.08, blue: 0.10) : Color.white
 
-        return ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(coordinator.customTasks, id: \.self) { task in
-                    let isSelected = (activeTaskDisplayName == task)
-                    Button {
-                        if coordinator.activeTimer == nil {
-                            withAnimation(MonolithMotion.pillSpring(reduceMotion: reduceMotion)) {
-                                coordinator.selectTask(task)
+        return GeometryReader { bounds in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(coordinator.customTasks, id: \.self) { task in
+                        let isSelected = (activeTaskDisplayName == task)
+                        Button {
+                            if coordinator.activeTimer == nil {
+                                look = Date()
+                                celebrationBannerText = nil
+                                withAnimation(MonolithMotion.pillSpring(reduceMotion: reduceMotion)) {
+                                    coordinator.selectTask(task)
+                                }
+                            }
+                        } label: {
+                            Text(task)
+                                .font(.subheadline.weight(isSelected ? .semibold : .medium))
+                                .padding(.horizontal, 14)
+                                .frame(minHeight: 36)
+                                .foregroundStyle(isSelected ? activeForeground : .primary)
+                                .background {
+                                    Capsule()
+                                        .fill(idleFill)
+                                        .overlay {
+                                            if isSelected {
+                                                Capsule().fill(activeFill)
+                                                    .modifier(ConditionalMatchedGeometry(id: "task", namespace: taskSelection, enabled: !reduceMotion))
+                                            }
+                                        }
+                                }
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(MonolithPressButtonStyle())
+                        .simultaneousGesture(SpatialTapGesture(coordinateSpace: .named("subjects")).onEnded { tap in
+                            direction = Double(tap.location.x / max(1, bounds.size.width) * 2 - 1)
+                        })
+                        .contextMenu {
+                            if coordinator.customTasks.count > 1 && coordinator.activeTimer == nil {
+                                Button("删除「\(task)」", role: .destructive) {
+                                    coordinator.removeCustomTask(task)
+                                }
                             }
                         }
-                    } label: {
-                        Text(task)
-                            .font(.subheadline.weight(isSelected ? .semibold : .medium))
-                            .padding(.horizontal, 14)
-                            .frame(minHeight: 36)
-                            .foregroundStyle(isSelected ? activeForeground : .primary)
-                            .background {
-                                Capsule()
-                                    .fill(isSelected ? activeFill : idleFill)
-                                    .overlay {
-                                        if !isSelected {
+                    }
+
+                    if coordinator.activeTimer == nil {
+                        Button {
+                            newTaskName = ""
+                            newTaskError = nil
+                            showNewTaskAlert = true
+                        } label: {
+                            Label("新建", systemImage: "plus")
+                                .font(.subheadline.weight(.medium))
+                                .padding(.horizontal, 14)
+                                .frame(minHeight: 36)
+                                .foregroundStyle(.secondary)
+                                .background {
+                                    Capsule()
+                                        .fill(idleFill)
+                                        .overlay {
                                             Capsule().strokeBorder(idleBorder, lineWidth: 0.75)
                                         }
-                                    }
-                            }
-                            .frame(minWidth: 44, minHeight: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(MonolithPressButtonStyle())
-                    .opacity(coordinator.activeTimer != nil && !isSelected ? 0.45 : 1.0)
-                    .contextMenu {
-                        if coordinator.customTasks.count > 1 && coordinator.activeTimer == nil {
-                            Button("删除「\(task)」", role: .destructive) {
-                                coordinator.removeCustomTask(task)
-                            }
+                                }
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
                         }
+                        .buttonStyle(MonolithPressButtonStyle())
                     }
-                }
-
-                if coordinator.activeTimer == nil {
-                    Button {
-                        newTaskName = ""
-                        newTaskError = nil
-                        showNewTaskAlert = true
-                    } label: {
-                        Label("新建", systemImage: "plus")
-                            .font(.subheadline.weight(.medium))
-                            .padding(.horizontal, 14)
-                            .frame(minHeight: 36)
-                            .foregroundStyle(.secondary)
-                            .background {
-                                Capsule()
-                                    .fill(idleFill)
-                                    .overlay {
-                                        Capsule().strokeBorder(idleBorder, lineWidth: 0.75)
-                                    }
-                            }
-                            .frame(minWidth: 44, minHeight: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(MonolithPressButtonStyle())
                 }
             }
+            .contentMargins(.horizontal, 20, for: .scrollContent)
+            .mask(
+                HStack(spacing: 0) {
+                    LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing)
+                        .frame(width: 16)
+                    Color.black
+                    LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+                        .frame(width: 16)
+                }
+            )
+            .coordinateSpace(name: "subjects")
         }
-        .contentMargins(.horizontal, 20, for: .scrollContent)
-        .mask(
-            HStack(spacing: 0) {
-                LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing)
-                    .frame(width: 16)
-                Color.black
-                LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
-                    .frame(width: 16)
-            }
-        )
+        .frame(height: 44)
     }
 
-    private var stopwatchCard: some View {
-        let active = coordinator.activeTimer
-        let isRunning = (active?.state == .RUNNING)
-
-        return VStack(alignment: .leading, spacing: 20) {
-            HStack(spacing: 8) {
-                Circle()
-                    .fill(statusDotColor(for: active))
-                    .frame(width: 8, height: 8)
-                Text(statusHeadline(for: active))
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                Spacer()
-                syncDotButton
-            }
-
-            VStack(spacing: 6) {
-                Group {
-                    if isRunning {
-                        TimelineView(.periodic(from: .now, by: 1)) { context in
-                            MonolithClockText(seconds: coordinator.elapsedSeconds(at: context.date))
-                        }
-                    } else {
-                        MonolithClockText(seconds: coordinator.elapsedSeconds(at: Date()))
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .center)
-                .padding(.vertical, 6)
-
-                if let active {
-                    let startStr = UtcTimestamp.localTimeString(active.startedAt, timeZone: .current)
-                    Text(active.state == .PAUSED ? "\(startStr) 开始 · 已暂停" : "\(startStr) 开始")
-                        .font(.caption)
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            if let active {
-                HStack(spacing: 12) {
-                    Button {
-                        withAnimation(MonolithMotion.controlSpring(reduceMotion: reduceMotion)) {
-                            if active.state == .PAUSED {
-                                coordinator.resumeTimer()
-                            } else {
-                                coordinator.pauseTimer()
-                            }
-                        }
-                    } label: {
-                        Text(active.state == .PAUSED ? "继续" : "暂停")
-                            .font(.headline)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 50)
-                            .foregroundStyle(.primary)
-                            .background {
-                                Capsule()
-                                    .fill(colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.05))
-                                    .overlay {
-                                        Capsule().strokeBorder(
-                                            colorScheme == .dark ? Color.white.opacity(0.12) : Color.black.opacity(0.08),
-                                            lineWidth: 0.75
-                                        )
-                                    }
-                            }
-                            .contentShape(Capsule())
-                    }
-                    .buttonStyle(MonolithPressButtonStyle())
-                    .transition(reduceMotion ? .opacity : .scale(scale: 0.92).combined(with: .opacity))
-
-                    Button {
-                        let stopMoment = Date()
-                        if coordinator.pauseTimer() {
-                            summaryEndedAt = stopMoment
-                            summaryError = nil
-                            showSummarySheet = true
-                        }
-                    } label: {
-                        Text("结束并总结")
-                            .font(.headline)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 50)
-                            .foregroundStyle(colorScheme == .dark ? Color(red: 0.08, green: 0.08, blue: 0.10) : Color.white)
-                            .background(
-                                Capsule()
-                                    .fill(colorScheme == .dark ? Color(red: 0.95, green: 0.95, blue: 0.96) : Color(red: 0.11, green: 0.11, blue: 0.12))
-                                    .modifier(ConditionalMatchedGeometry(id: "primaryTimerAction", namespace: timerControlNamespace, enabled: !reduceMotion))
-                            )
-                            .contentShape(Capsule())
-                    }
-                    .buttonStyle(MonolithPressButtonStyle())
-                }
-            } else {
-                Button {
-                    withAnimation(MonolithMotion.controlSpring(reduceMotion: reduceMotion)) {
-                        coordinator.startStopwatch(taskName: coordinator.selectedTaskName)
-                    }
-                } label: {
-                    Text("开始专注")
-                        .font(.headline)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 52)
-                        .foregroundStyle(colorScheme == .dark ? Color(red: 0.08, green: 0.08, blue: 0.10) : Color.white)
-                        .background(
-                            Capsule()
-                                .fill(colorScheme == .dark ? Color(red: 0.95, green: 0.95, blue: 0.96) : Color(red: 0.11, green: 0.11, blue: 0.12))
-                                .modifier(ConditionalMatchedGeometry(id: "primaryTimerAction", namespace: timerControlNamespace, enabled: !reduceMotion))
-                        )
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(MonolithPressButtonStyle())
-            }
+    @ViewBuilder
+    private func startStage(seconds: Int) -> some View {
+        VStack(spacing: 7) {
+            Text(celebrationBannerText ?? coordinator.selectedTaskName)
+                .font(.title.bold())
+                .lineLimit(1)
+                .minimumScaleFactor(0.55)
+            Text(celebrationBannerText == nil
+                 ? (seconds > 0 ? "今日已专注 " + MonolithDurationFormatter.compactChinese(seconds: seconds) : "今天的第一次专注")
+                 : coordinator.selectedTaskName)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
         }
-        .padding(22)
-        .monolithGlassCard(cornerRadius: 28)
+        .frame(height: 90)
+        Button {
+            celebrationBannerText = nil
+            coordinator.startStopwatch(taskName: coordinator.selectedTaskName)
+        } label: {
+            Label("开始专注", systemImage: "play.fill")
+                .imageScale(.small)
+                .frame(maxWidth: 202)
+                .timerButton(primary: true)
+                .modifier(ConditionalMatchedGeometry(id: "primaryTimerAction", namespace: timerControlNamespace, enabled: !reduceMotion))
+        }
+        .buttonStyle(MonolithPressButtonStyle())
+        .accessibilityLabel("开始专注 " + coordinator.selectedTaskName)
     }
 
-    private func recentSessionCard(_ session: LocalStudySession) -> some View {
-        let taskName = CustomTaskResolver.displayName(topicTag: session.topicTag, subject: session.subject)
-        let startStr = UtcTimestamp.formatUtcToLocalTime(session.startedAt)
-        let endStr = UtcTimestamp.formatUtcToLocalTime(session.endedAt)
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(taskName)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                Spacer(minLength: 8)
-                Text(MonolithDurationFormatter.compactChinese(seconds: session.actualSeconds))
-                    .font(.subheadline.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(MonolithPalette.accent(for: colorScheme))
-            }
-
+    @ViewBuilder
+    private func activeTimerStage(_ active: ActiveTimerState) -> some View {
+        let paused = active.state == .PAUSED
+        VStack(spacing: 0) {
             HStack(spacing: 6) {
-                Text("\(startStr) – \(endStr)")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.tertiary)
+                if paused {
+                    Image(systemName: "pause.fill").foregroundStyle(MonolithPalette.accent(for: colorScheme))
+                }
+                Text(activeTaskDisplayName + (paused ? " · 已暂停" : ""))
+                    .lineLimit(1)
+            }
+            .font(.callout.weight(.medium))
+            .foregroundStyle(.secondary)
+            TimelineView(.animation(minimumInterval: 1, paused: paused || summarySource != nil)) { tick in
+                MonolithClockText(seconds: summarySource == nil ? coordinator.elapsedSeconds(at: tick.date) : summarySeconds)
+            }
+        }
+        .frame(height: 90)
+        HStack(spacing: 10) {
+            Button {
+                if paused { coordinator.resumeTimer() } else { coordinator.pauseTimer() }
+            } label: {
+                HStack {
+                    if paused { Image(systemName: "play.fill").imageScale(.small) }
+                    Text(paused ? "继续" : "暂停")
+                }
+                .frame(maxWidth: .infinity)
+                .timerButton(primary: paused)
+                .modifier(ConditionalMatchedGeometry(id: "primaryTimerAction", namespace: timerControlNamespace, enabled: !reduceMotion))
+            }
+            Button {
+                let stopMoment = Date()
+                if coordinator.pauseTimer() {
+                    summarySource = active
+                    summarySeconds = coordinator.elapsedSeconds(at: stopMoment)
+                    summaryEndedAt = stopMoment
+                    summaryError = nil
+                    showSummarySheet = true
+                }
+            } label: {
+                let ink = Color(uiColor: .label)
+                Text("结束并总结")
+                    .font(.headline)
+                    .foregroundStyle(paused ? ink : Color(uiColor: .systemBackground))
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 55)
+                    .background {
+                        Capsule()
+                            .fill(paused ? ink.opacity(0.065) : ink)
+                            .monolithZoomSource(id: "summary", in: timerZoomNamespace)
+                    }
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+        }
+        .buttonStyle(MonolithPressButtonStyle())
+    }
 
-                if let note = session.note, !note.isEmpty {
-                    Text("·")
-                        .font(.caption)
-                        .foregroundStyle(.quaternary)
-                    Text(note)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+    private var bottomQuickDock: some View {
+        HStack(spacing: 18) {
+            Button { coordinator.selectedTab = .review } label: {
+                HStack(spacing: 5) {
+                    Text("待复习").foregroundStyle(.secondary)
+                    Text("\(pendingReviewCards.count) 张").fontWeight(.medium)
+                }
+            }
+            Divider().frame(height: 14)
+            Button { coordinator.selectedTab = .history } label: {
+                HStack(spacing: 5) {
+                    Text("最近专注").foregroundStyle(.secondary)
+                    Text(recentSession.map { MonolithDurationFormatter.compactChinese(seconds: $0.actualSeconds) } ?? "暂无记录")
+                        .fontWeight(.medium)
                 }
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 14)
-        .monolithGlassCard(cornerRadius: 20)
+        .font(.subheadline)
+        .lineLimit(1)
+        .minimumScaleFactor(0.7)
+        .buttonStyle(MonolithPressButtonStyle())
+        .frame(height: 44)
     }
 
     private var syncDotButton: some View {
@@ -492,16 +479,6 @@ struct TimerTabView: View {
         return MonolithPalette.accent(for: colorScheme)
     }
 
-    private func statusDotColor(for active: ActiveTimerState?) -> Color {
-        guard let active else { return .secondary.opacity(0.45) }
-        return active.state == .PAUSED ? MonolithPalette.warmAmber : MonolithPalette.accent(for: colorScheme)
-    }
-
-    private func statusHeadline(for active: ActiveTimerState?) -> String {
-        guard let active else { return coordinator.selectedTaskName }
-        return CustomTaskResolver.displayName(topicTag: active.topicTag, subject: active.subject)
-    }
-
     private func showSaveCelebration(seconds: Int) {
         celebrationTask?.cancel()
         let formatted = MonolithDurationFormatter.compactChinese(seconds: seconds)
@@ -515,6 +492,17 @@ struct TimerTabView: View {
                 celebrationBannerText = nil
             }
         }
+    }
+}
+
+private extension View {
+    func timerButton(primary: Bool) -> some View {
+        let ink = Color(uiColor: .label)
+        return self.font(.headline)
+            .frame(height: 55)
+            .foregroundStyle(primary ? Color(uiColor: .systemBackground) : ink)
+            .background(primary ? ink : ink.opacity(0.065), in: Capsule())
+            .contentShape(Capsule())
     }
 }
 
@@ -570,7 +558,7 @@ private struct SessionSummarySheet: View {
                             .foregroundStyle(.secondary)
                             .padding(16)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .monolithGlassCard(cornerRadius: 18)
+
 
                         Spacer()
 
@@ -684,8 +672,7 @@ private struct SessionSummarySheet: View {
                 }
                 .padding(22)
             }
-            .presentationDetents([.medium, .large])
-            .presentationDragIndicator(.visible)
         }
+        .presentationDragIndicator(.visible)
     }
 }
