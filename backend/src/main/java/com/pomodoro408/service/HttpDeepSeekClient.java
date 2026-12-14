@@ -41,6 +41,16 @@ public class HttpDeepSeekClient implements DeepSeekClient {
 
     @Override
     public ChatResult complete(List<ChatMessage> messages) {
+        return executeComplete(messages, 1400, false);
+    }
+
+    @Override
+    public ChatResult completeJson(List<ChatMessage> messages, int maxTokens) {
+        int clampedTokens = Math.max(512, Math.min(8192, maxTokens));
+        return executeComplete(messages, clampedTokens, true);
+    }
+
+    private ChatResult executeComplete(List<ChatMessage> messages, int maxTokens, boolean jsonObjectMode) {
         AppProperties.DeepSeekProperties cfg = requireConfigured();
 
         Duration timeout = Duration.ofSeconds(cfg.getTimeoutSeconds());
@@ -57,7 +67,7 @@ public class HttpDeepSeekClient implements DeepSeekClient {
                 .defaultHeader(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
                 .build();
 
-        Map<String, Object> payload = buildPayload(cfg.getModel(), messages, false);
+        Map<String, Object> payload = buildPayload(cfg.getModel(), messages, false, maxTokens, jsonObjectMode);
 
         try {
             DeepSeekApiResponse response = client.post()
@@ -99,7 +109,7 @@ public class HttpDeepSeekClient implements DeepSeekClient {
     public void stream(List<ChatMessage> messages, Consumer<String> onDelta) {
         AppProperties.DeepSeekProperties cfg = requireConfigured();
         try {
-            String bodyJson = objectMapper.writeValueAsString(buildPayload(cfg.getModel(), messages, true));
+            String bodyJson = objectMapper.writeValueAsString(buildPayload(cfg.getModel(), messages, true, 1400, false));
             HttpClient httpClient = HttpClient.newBuilder()
                     .connectTimeout(Duration.ofSeconds(10))
                     .build();
@@ -169,15 +179,22 @@ public class HttpDeepSeekClient implements DeepSeekClient {
         return cfg;
     }
 
-    private Map<String, Object> buildPayload(String model, List<ChatMessage> messages, boolean stream) {
-        return Map.of(
-                "model", model,
-                "messages", messages.stream()
+    private Map<String, Object> buildPayload(
+            String model, List<ChatMessage> messages, boolean stream, int maxTokens, boolean jsonObjectMode) {
+        java.util.LinkedHashMap<String, Object> body = new java.util.LinkedHashMap<>();
+        body.put("model", model);
+        body.put(
+                "messages",
+                messages.stream()
                         .map(m -> Map.of("role", m.role(), "content", m.content()))
-                        .toList(),
-                "temperature", 0.4,
-                "max_tokens", 1400,
-                "stream", stream);
+                        .toList());
+        body.put("temperature", 0.4);
+        body.put("max_tokens", maxTokens);
+        body.put("stream", stream);
+        if (jsonObjectMode) {
+            body.put("response_format", Map.of("type", "json_object"));
+        }
+        return body;
     }
 
     private ApiException mapUpstreamStatus(int status) {

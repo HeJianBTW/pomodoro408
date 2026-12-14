@@ -1,7 +1,10 @@
 package com.pomodoro408;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.pomodoro408.service.DeepSeekClient;
@@ -62,14 +65,15 @@ class TopicWeaveServiceTest {
                 }
                 ```
                 """;
-        when(deepSeekClient.complete(anyList()))
-                .thenReturn(new DeepSeekClient.ChatResult(mockJson, "deepseek-flash"));
+        when(deepSeekClient.completeJson(anyList(), anyInt()))
+                .thenReturn(new DeepSeekClient.ChatResult(mockJson, "deepseek-chat"));
 
-        WeaveResponse resp = topicWeaveService.weave(new WeaveRequest("计网", List.of(
+        WeaveRequest req = new WeaveRequest("计网", List.of(
                 new CardInput("c1", "五种编码", "编码规则", "差分曼彻斯特遇0跳变"),
                 new CardInput("c2", "CRC 校验", "模2除法", "学会了模2除法"),
                 new CardInput("c3", "CIDR 聚合", "最长公共前缀", "寻找最长公共二进制前缀")
-        )));
+        ));
+        WeaveResponse resp = topicWeaveService.weave(req);
 
         assertEquals("计网", resp.topicName());
         assertEquals(1, resp.crossInsights().size());
@@ -81,5 +85,10 @@ class TopicWeaveServiceTest {
         assertEquals("", resp.stages().get(0).nodes().get(1).bridgeToNext());
         assertNotNull(resp.gap());
         assertEquals("RIP / OSPF / BGP", resp.gap().title());
+
+        // Second identical call must hit SQLite cache without invoking DeepSeek again
+        WeaveResponse cached = topicWeaveService.weave(req);
+        assertEquals(resp, cached);
+        verify(deepSeekClient, times(1)).completeJson(anyList(), anyInt());
     }
 }

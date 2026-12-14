@@ -33,7 +33,7 @@ public class AppProperties implements EnvironmentAware {
         private String apiKey = "";
         private String baseUrl = "https://api.deepseek.com";
         private String model = "deepseek-chat";
-        private int timeoutSeconds = 45;
+        private int timeoutSeconds = 90;
 
         public String getApiKey() {
             return apiKey;

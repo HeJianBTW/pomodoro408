@@ -6,29 +6,41 @@ import com.pomodoro408.api.ApiException;
 import com.pomodoro408.api.ErrorCode;
 import com.pomodoro408.service.DeepSeekClient.ChatMessage;
 import com.pomodoro408.service.DeepSeekClient.ChatResult;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
 @Service
 public class TopicWeaveService {
+    private static final Logger log = LoggerFactory.getLogger(TopicWeaveService.class);
     private static final int MAX_CARDS = 40;
     private static final int MAX_SUMMARY_CHARS = 700;
     private static final int MAX_NOTE_CHARS = 500;
+    private static final int WEAVE_MAX_TOKENS = 8192;
     private static final Pattern CODE_FENCE = Pattern.compile("^```(?:json)?\\s*|\\s*```$", Pattern.CASE_INSENSITIVE);
 
     private final DeepSeekClient deepSeek;
     private final ObjectMapper objectMapper;
+    private final JdbcTemplate jdbcTemplate;
 
-    public TopicWeaveService(DeepSeekClient deepSeek, ObjectMapper objectMapper) {
+    public TopicWeaveService(DeepSeekClient deepSeek, ObjectMapper objectMapper, JdbcTemplate jdbcTemplate) {
         this.deepSeek = deepSeek;
         this.objectMapper = objectMapper;
+        this.jdbcTemplate = jdbcTemplate;
     }
 
     public record CardInput(String id, String title, String summary, String rawNote) {}
@@ -84,15 +96,97 @@ public class TopicWeaveService {
             throw new ApiException(HttpStatus.BAD_REQUEST, ErrorCode.VALIDATION_ERROR, "卡片列表无效");
         }
 
-        ChatResult result = deepSeek.complete(List.of(
-                new ChatMessage("system", buildSystemPrompt()),
-                new ChatMessage("user", buildUserPrompt(topicName, sanitizedCards))));
+        String cacheKey = computeCacheKey(topicName, sanitizedCards);
+        WeaveResponse cached = loadCached(cacheKey);
+        if (cached != null) {
+            log.info("Topic weave cache hit topic={} cards={}", topicName, sanitizedCards.size());
+            return cached;
+        }
+
+        long startedAtMs = System.currentTimeMillis();
+        ChatResult result = deepSeek.completeJson(
+                List.of(
+                        new ChatMessage("system", buildSystemPrompt()),
+                        new ChatMessage("user", buildUserPrompt(topicName, sanitizedCards))),
+                WEAVE_MAX_TOKENS);
 
         if (result == null || result.answer() == null || result.answer().isBlank()) {
             throw new ApiException(HttpStatus.BAD_GATEWAY, ErrorCode.AI_UPSTREAM_ERROR, "AI 未返回脉络结果");
         }
 
-        return parseAndNormalize(topicName, result.answer(), result.model(), sanitizedCards, cardById);
+        WeaveResponse response = parseAndNormalize(topicName, result.answer(), result.model(), sanitizedCards, cardById);
+        saveCache(cacheKey, topicName, sanitizedCards.size(), response);
+        long elapsedMs = System.currentTimeMillis() - startedAtMs;
+        log.info(
+                "Topic weave completed topic={} cards={} stages={} model={} elapsedMs={}",
+                topicName,
+                sanitizedCards.size(),
+                response.stages().size(),
+                response.model(),
+                elapsedMs);
+        return response;
+    }
+
+    private String computeCacheKey(String topicName, List<CardInput> cards) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            md.update("v1|".getBytes(StandardCharsets.UTF_8));
+            md.update(topicName.getBytes(StandardCharsets.UTF_8));
+            List<CardInput> sorted = new ArrayList<>(cards);
+            sorted.sort(Comparator.comparing(CardInput::id));
+            for (CardInput c : sorted) {
+                md.update("|".getBytes(StandardCharsets.UTF_8));
+                md.update(c.id().getBytes(StandardCharsets.UTF_8));
+                md.update(":".getBytes(StandardCharsets.UTF_8));
+                md.update(c.title().getBytes(StandardCharsets.UTF_8));
+                md.update(":".getBytes(StandardCharsets.UTF_8));
+                md.update(c.summary().getBytes(StandardCharsets.UTF_8));
+                md.update(":".getBytes(StandardCharsets.UTF_8));
+                md.update(c.rawNote().getBytes(StandardCharsets.UTF_8));
+            }
+            return HexFormat.of().formatHex(md.digest());
+        } catch (Exception e) {
+            return topicName + ":" + cards.size();
+        }
+    }
+
+    private WeaveResponse loadCached(String cacheKey) {
+        try {
+            List<String> rows = jdbcTemplate.query(
+                    "SELECT response_json FROM topic_weave_cache WHERE cache_key = ?",
+                    (rs, rowNum) -> rs.getString(1),
+                    cacheKey);
+            if (rows.isEmpty() || rows.get(0) == null || rows.get(0).isBlank()) {
+                return null;
+            }
+            return objectMapper.readValue(rows.get(0), WeaveResponse.class);
+        } catch (Exception e) {
+            log.debug("Topic weave cache lookup skipped: {}", e.getMessage());
+            return null;
+        }
+    }
+
+    private void saveCache(String cacheKey, String topicName, int cardCount, WeaveResponse response) {
+        try {
+            String json = objectMapper.writeValueAsString(response);
+            jdbcTemplate.update(
+                    """
+                    INSERT INTO topic_weave_cache (cache_key, topic_name, card_count, response_json, updated_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(cache_key) DO UPDATE SET
+                        topic_name = excluded.topic_name,
+                        card_count = excluded.card_count,
+                        response_json = excluded.response_json,
+                        updated_at = excluded.updated_at
+                    """,
+                    cacheKey,
+                    topicName,
+                    cardCount,
+                    json,
+                    Instant.now().toString());
+        } catch (Exception e) {
+            log.warn("Failed to persist topic weave cache: {}", e.getMessage());
+        }
     }
 
     private String buildSystemPrompt() {

@@ -11,6 +11,10 @@ public interface DeepSeekClient {
 
     ChatResult complete(List<ChatMessage> messages);
 
+    default ChatResult completeJson(List<ChatMessage> messages, int maxTokens) {
+        return complete(messages);
+    }
+
     default void stream(List<ChatMessage> messages, Consumer<String> onDelta) {
         ChatResult result = complete(messages);
         if (result != null && result.answer() != null && !result.answer().isEmpty()) {
