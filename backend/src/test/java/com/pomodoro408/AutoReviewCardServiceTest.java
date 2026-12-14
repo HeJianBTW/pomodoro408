@@ -2,6 +2,7 @@ package com.pomodoro408;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -34,7 +35,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
-@SpringBootTest
+@SpringBootTest(properties = "spring.datasource.url=jdbc:sqlite::memory:")
 @ActiveProfiles("test")
 class AutoReviewCardServiceTest {
 
@@ -80,9 +81,10 @@ class AutoReviewCardServiceTest {
                 false));
 
         assertThat(autoReviewCardService.generateNowIfEligible(emptySessionId)).isEmpty();
-        verify(deepSeekClient, never()).complete(anyList());
+        verify(deepSeekClient, never()).analyzeNote(anyList());
 
         String generatedHtml = """
+                这是复习卡
                 ```html
                 <!doctype html>
                 <html><body>
@@ -91,8 +93,12 @@ class AutoReviewCardServiceTest {
                 <script>alert(1)</script>
                 </body></html>
                 ```
+                附加解说
                 """;
-        when(deepSeekClient.complete(anyList())).thenReturn(new ChatResult(generatedHtml, "deepseek-chat"));
+        String note = "原始笔记：\nTCP 慢开始与拥塞避免：ssthresh 减半，拥塞窗口线性增长";
+        String plan = "{\"重点\":\"慢开始\"}";
+        when(deepSeekClient.analyzeNote(anyList())).thenReturn(new ChatResult(plan, "deepseek-reasoner"));
+        when(deepSeekClient.renderCard(anyList())).thenReturn(new ChatResult(generatedHtml, "deepseek-reasoner"));
 
         Optional<ReviewCardDto> first = autoReviewCardService.generateNowIfEligible(notedSessionId);
         assertThat(first).isPresent();
@@ -105,12 +111,55 @@ class AutoReviewCardServiceTest {
         // Second invocation is idempotent and does not invoke DeepSeek again
         Optional<ReviewCardDto> second = autoReviewCardService.generateNowIfEligible(notedSessionId);
         assertThat(second).isEmpty();
-        verify(deepSeekClient, times(1)).complete(anyList());
+        verify(deepSeekClient, times(1)).analyzeNote(argThat(messages ->
+                messages.size() == 2 && messages.get(1).content().equals(note)));
+        verify(deepSeekClient, times(1)).renderCard(argThat(messages ->
+                messages.size() == 2 && messages.get(1).content().equals(note + "\n\n教学分析：\n" + plan)));
+        verify(deepSeekClient, never()).complete(anyList());
+        assertThat(first.get().reviewHtml()).doesNotContain("460px", plan, "这是复习卡", "附加解说");
 
         // Session mirror is also updated
         StudySessionDto mirrored = sessionRepository.findById(notedSessionId).orElseThrow();
         assertThat(mirrored.reviewHtml()).contains("TCP 拥塞控制");
         assertThat(reviewCardRepository.findBySource(notedSessionId)).isPresent();
+    }
+
+    @Test
+    void rejectsInvalidAnalysisAndIncompleteOrExternalCards() {
+        String id = UUID.randomUUID().toString();
+        Instant now = Instant.now();
+        syncService.sync(new SyncRequest(0L, List.of(), List.of(sessionItem(id, "CDMA",
+                UtcTime.format(now.minusSeconds(1800)), UtcTime.format(now))), 0L, List.of(), false));
+        when(deepSeekClient.analyzeNote(anyList())).thenReturn(
+                new ChatResult("{", "test"), new ChatResult("{}", "test"),
+                new ChatResult("{\"a\":1} trailing", "test"), new ChatResult("{\"a\":1}", "test"));
+        for (int i = 0; i < 3; i++) {
+            assertThat(autoReviewCardService.generateNowIfEligible(id)).isEmpty();
+        }
+        verify(deepSeekClient, never()).renderCard(anyList());
+        when(deepSeekClient.renderCard(anyList())).thenReturn(
+                new ChatResult("<html><body><h1>未完成</h1>", "test"),
+                new ChatResult("<html><body><img src='https://example.org'></body></html>", "test"));
+        assertThat(autoReviewCardService.generateNowIfEligible(id)).isEmpty();
+        assertThat(autoReviewCardService.generateNowIfEligible(id)).isEmpty();
+        assertThat(reviewCardRepository.findBySource(id)).isEmpty();
+        assertThat(sessionRepository.findById(id).orElseThrow().reviewHtml()).isNull();
+    }
+
+    @Test
+    void discardsOutputWhenNoteChangedDuringRendering(@Autowired org.springframework.jdbc.core.simple.JdbcClient db) {
+        String id = UUID.randomUUID().toString();
+        Instant now = Instant.now();
+        syncService.sync(new SyncRequest(0L, List.of(), List.of(sessionItem(id, "第一版",
+                UtcTime.format(now.minusSeconds(1800)), UtcTime.format(now))), 0L, List.of(), false));
+        when(deepSeekClient.analyzeNote(anyList())).thenReturn(new ChatResult("{\"目标\":\"测试\"}", "test"));
+        when(deepSeekClient.renderCard(anyList())).thenAnswer(call -> {
+            db.sql("UPDATE study_sessions SET note = '修订版' WHERE id = ?").param(id).update();
+            return new ChatResult("<html><body><h1>旧笔记</h1></body></html>", "test");
+        });
+        assertThat(autoReviewCardService.generateNowIfEligible(id)).isEmpty();
+        assertThat(reviewCardRepository.findBySource(id)).isEmpty();
+        assertThat(sessionRepository.findById(id).orElseThrow().note()).isEqualTo("修订版");
     }
 
     private static SyncSessionItem sessionItem(String id, String note, String start, String end) {

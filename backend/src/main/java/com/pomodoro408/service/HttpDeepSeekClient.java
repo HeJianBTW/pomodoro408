@@ -41,19 +41,29 @@ public class HttpDeepSeekClient implements DeepSeekClient {
 
     @Override
     public ChatResult complete(List<ChatMessage> messages) {
-        return executeComplete(messages, 1400, false);
+        return executeComplete(messages, 1400, false, false);
     }
 
     @Override
     public ChatResult completeJson(List<ChatMessage> messages, int maxTokens) {
         int clampedTokens = Math.max(512, Math.min(8192, maxTokens));
-        return executeComplete(messages, clampedTokens, true);
+        return executeComplete(messages, clampedTokens, true, false);
     }
 
-    private ChatResult executeComplete(List<ChatMessage> messages, int maxTokens, boolean jsonObjectMode) {
+    @Override
+    public ChatResult analyzeNote(List<ChatMessage> messages) {
+        return executeComplete(messages, 16384, true, true);
+    }
+
+    @Override
+    public ChatResult renderCard(List<ChatMessage> messages) {
+        return executeComplete(messages, 49152, false, true);
+    }
+
+    private ChatResult executeComplete(List<ChatMessage> messages, int maxTokens, boolean jsonObjectMode, boolean card) {
         AppProperties.DeepSeekProperties cfg = requireConfigured();
 
-        Duration timeout = Duration.ofSeconds(cfg.getTimeoutSeconds());
+        Duration timeout = Duration.ofSeconds(card ? 240 : cfg.getTimeoutSeconds());
         HttpClient httpClient = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(10))
                 .build();
@@ -67,7 +77,11 @@ public class HttpDeepSeekClient implements DeepSeekClient {
                 .defaultHeader(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
                 .build();
 
-        Map<String, Object> payload = buildPayload(cfg.getModel(), messages, false, maxTokens, jsonObjectMode);
+        String requestedModel = card ? "deepseek-reasoner" : cfg.getModel();
+        Map<String, Object> payload = buildPayload(requestedModel, messages, false, maxTokens, jsonObjectMode);
+        if (card) {
+            payload.remove("temperature");
+        }
 
         try {
             DeepSeekApiResponse response = client.post()
@@ -87,9 +101,12 @@ public class HttpDeepSeekClient implements DeepSeekClient {
                         ErrorCode.AI_UPSTREAM_ERROR,
                         "DeepSeek 返回内容为空，请稍后重试");
             }
+            if (card && !"stop".equals(response.choices().get(0).finishReason())) {
+                throw new ApiException(HttpStatus.BAD_GATEWAY, ErrorCode.AI_UPSTREAM_ERROR, "制卡响应未正常结束");
+            }
             String answer = response.choices().get(0).message().content().trim();
             String model = (response.model() == null || response.model().isBlank())
-                    ? cfg.getModel()
+                    ? requestedModel
                     : response.model();
             return new ChatResult(answer, model);
         } catch (ApiException e) {
@@ -209,7 +226,7 @@ public class HttpDeepSeekClient implements DeepSeekClient {
     }
 
     private record DeepSeekApiResponse(String model, List<Choice> choices) {
-        private record Choice(Message message) {}
+        private record Choice(Message message, @com.fasterxml.jackson.annotation.JsonProperty("finish_reason") String finishReason) {}
         private record Message(String role, String content) {}
     }
 }
