@@ -243,7 +243,8 @@ pomodoro408/
 - 本地 JSON 备份导出 exportedAt、tasks、sessions、reviewCards；卡片从 LocalReviewCard 当前值读取，包含独立卡、来源关联、正文、墓碑与尚未同步的复习状态，不从旧 session 复习字段重建。
 
 ## 10. 复习卡 AI 答疑与图文解析契约
-- 自动制卡开启时，同步后异步处理有笔记且尚无关联卡的记录。先将本次笔记交给 DeepSeek 生成教学分析 JSON，再用同一笔记和本次分析生成自包含 HTML。两次请求均使用 deepseek-reasoner，不检索历史卡片、其他笔记或对话。分析不入库。模型响应截断、分析无效或页面校验失败时不写卡。保存前复核来源笔记，保留原始科目、标签和来源关联。
+- 自动制卡开启时，同步后异步处理有笔记且尚无关联卡的记录。仅使用本次笔记，不检索历史卡片、其他笔记或对话。依次请求 deepseek-reasoner 生成教学分析 JSON、生成自包含 HTML、对照原笔记独立复审 HTML 并输出修复片段和三道自测问答 JSON。分析与复审中间结果不入库。
+- 服务端只接受原稿中唯一、互不重叠的替换片段。三道题须互不重复，题目与答案按纯文本转义，末尾用同名 details 与 summary 互斥展开，初始全部收起。复审格式或校验失败时仅重试复审一次。响应截断、分析无效或最终校验失败不写卡。保存前复核来源笔记，保留原始科目、标签和来源关联。
 - `POST /api/v1/review-cards/{id}/ask`：基于卡片正文与多轮历史调用 DeepSeek 返回单次问答 JSON（`answer`, `model`）；已同步卡片服务端直接查库，未同步本地卡支持可选 `fallbackTitle` / `fallbackSubject` / `fallbackContent`。
 - `POST /api/v1/review-cards/{id}/ask/stream`：SSE 流式输出（`event:delta` / `event:done` / `event:error`），首字节立即刷出 `:connected` 注释帧以穿透代理缓冲；若首字前流式链路失败，iOS 自动降级到 `/ask`。
 - `POST /api/v1/review-cards/{id}/suggested-questions`：按需在打开卡片答疑 Sheet 且客户端未命中缓存时，基于当前卡片上下文生成 2~3 个个性化追问并按 `(cardId, subject, title, bodyHash)` 在服务端与客户端按服务身份双重缓存；返回不足或失败时静默保留本地兜底问题。

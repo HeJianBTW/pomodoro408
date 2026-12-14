@@ -57,6 +57,13 @@ class AutoReviewCardServiceTest {
     @MockitoBean
     private DeepSeekClient deepSeekClient;
 
+    private static final String REVIEW = """
+            {"patches":[{"old":"核心要点","new":"校正后的要点"}],"quiz":[
+            {"question":"问题一","answer":"答案一"},
+            {"question":"问题二","answer":"答案二"},
+            {"question":"问题三","answer":"答案三"}]}
+            """;
+
     @BeforeEach
     void setUp() {
         appProperties.getDeepseek().setApiKey("test-key-for-auto-card");
@@ -100,6 +107,7 @@ class AutoReviewCardServiceTest {
         when(deepSeekClient.analyzeNote(anyList())).thenReturn(new ChatResult(plan, "deepseek-reasoner"));
         when(deepSeekClient.renderCard(anyList())).thenReturn(new ChatResult(generatedHtml, "deepseek-reasoner"));
 
+        when(deepSeekClient.reviewCard(anyList())).thenReturn(new ChatResult(REVIEW, "test"));
         Optional<ReviewCardDto> first = autoReviewCardService.generateNowIfEligible(notedSessionId);
         assertThat(first).isPresent();
         assertThat(first.get().title()).isEqualTo("TCP 拥塞控制：慢开始与拥塞避免");
@@ -107,6 +115,14 @@ class AutoReviewCardServiceTest {
         assertThat(first.get().reviewHtml()).doesNotContain("<script>");
         assertThat(first.get().reviewHtml()).contains("id=\"sumi-mobile-safety\"");
         assertThat(first.get().reviewHtml()).startsWith("<!doctype html>");
+
+        assertThat(first.get().reviewHtml()).contains("校正后的要点", "问题一", "答案三")
+                .doesNotContain("核心要点", "<details open");
+        assertThat(first.get().reviewHtml().split("<details name=", -1)).hasSize(4);
+        verify(deepSeekClient, times(1)).reviewCard(argThat(messages -> messages.size() == 2
+                && messages.get(1).content().startsWith(note + "\n\n候选 HTML：")
+                && messages.get(1).content().contains("核心要点")
+                && !messages.get(1).content().contains(plan)));
 
         // Second invocation is idempotent and does not invoke DeepSeek again
         Optional<ReviewCardDto> second = autoReviewCardService.generateNowIfEligible(notedSessionId);
@@ -157,9 +173,33 @@ class AutoReviewCardServiceTest {
             db.sql("UPDATE study_sessions SET note = '修订版' WHERE id = ?").param(id).update();
             return new ChatResult("<html><body><h1>旧笔记</h1></body></html>", "test");
         });
+        when(deepSeekClient.reviewCard(anyList())).thenReturn(new ChatResult(REVIEW.replace("核心要点", "旧笔记"), "test"));
         assertThat(autoReviewCardService.generateNowIfEligible(id)).isEmpty();
         assertThat(reviewCardRepository.findBySource(id)).isEmpty();
         assertThat(sessionRepository.findById(id).orElseThrow().note()).isEqualTo("修订版");
+    }
+
+    @Test
+    void retriesOnlyReviewAndNeverPersistsRejectedDraft() {
+        String id = UUID.randomUUID().toString();
+        Instant now = Instant.now();
+        syncService.sync(new SyncRequest(0L, List.of(), List.of(sessionItem(id, "测试",
+                UtcTime.format(now.minusSeconds(1800)), UtcTime.format(now))), 0L, List.of(), false));
+        when(deepSeekClient.analyzeNote(anyList())).thenReturn(new ChatResult("{\"目标\":1}", "test"));
+        when(deepSeekClient.renderCard(anyList())).thenReturn(new ChatResult(
+                "<html><body><h1>核心要点</h1></body></html>", "test"));
+        when(deepSeekClient.reviewCard(anyList())).thenReturn(new ChatResult("bad", "test"),
+                new ChatResult(REVIEW.replace("问题一", "问题二"), "test"),
+                new ChatResult(REVIEW.replace("核心要点", "不存在"), "test"),
+                new ChatResult(REVIEW.replace("答案一", "<b>答案</b>"), "test"));
+        assertThat(autoReviewCardService.generateNowIfEligible(id)).isEmpty();
+        assertThat(reviewCardRepository.findBySource(id)).isEmpty();
+        assertThat(sessionRepository.findById(id).orElseThrow().reviewHtml()).isNull();
+        var saved = autoReviewCardService.generateNowIfEligible(id).orElseThrow();
+        assertThat(saved.reviewHtml()).contains("&lt;b&gt;答案&lt;/b&gt;").doesNotContain("<b>答案</b>");
+        verify(deepSeekClient, times(2)).analyzeNote(anyList());
+        verify(deepSeekClient, times(2)).renderCard(anyList());
+        verify(deepSeekClient, times(4)).reviewCard(anyList());
     }
 
     private static SyncSessionItem sessionItem(String id, String note, String start, String end) {

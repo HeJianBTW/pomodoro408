@@ -15,6 +15,8 @@ public interface DeepSeekClient {
 
     ChatResult renderCard(List<ChatMessage> messages);
 
+    ChatResult reviewCard(List<ChatMessage> messages);
+
     default ChatResult completeJson(List<ChatMessage> messages, int maxTokens) {
         return complete(messages);
     }

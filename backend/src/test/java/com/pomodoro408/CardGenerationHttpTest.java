@@ -44,9 +44,10 @@ class CardGenerationHttpTest {
             client.analyzeNote(messages);
             assertThatThrownBy(() -> client.renderCard(messages)).isInstanceOf(ApiException.class)
                     .hasMessageContaining("未正常结束");
+            client.reviewCard(messages);
             client.complete(messages);
-            assertThat(requests).hasSize(3);
-            for (var request : requests.subList(0, 2)) {
+            assertThat(requests).hasSize(4);
+            for (var request : requests.subList(0, 3)) {
                 assertThat(request.path("model").asText()).isEqualTo("deepseek-reasoner");
                 assertThat(request.has("temperature")).isFalse();
                 assertThat(request.path("stream").asBoolean()).isFalse();
@@ -55,8 +56,10 @@ class CardGenerationHttpTest {
             assertThat(requests.get(0).path("max_tokens").asInt()).isEqualTo(16384);
             assertThat(requests.get(1).has("response_format")).isFalse();
             assertThat(requests.get(1).path("max_tokens").asInt()).isEqualTo(49152);
-            assertThat(requests.get(2).path("model").asText()).isEqualTo("configured-chat");
-            assertThat(requests.get(2).path("max_tokens").asInt()).isEqualTo(1400);
+            assertThat(requests.get(3).path("model").asText()).isEqualTo("configured-chat");
+            assertThat(requests.get(3).path("max_tokens").asInt()).isEqualTo(1400);
+            assertThat(requests.get(2).at("/response_format/type").asText()).isEqualTo("json_object");
+            assertThat(requests.get(2).path("max_tokens").asInt()).isEqualTo(32768);
         } finally {
             server.stop(0);
         }

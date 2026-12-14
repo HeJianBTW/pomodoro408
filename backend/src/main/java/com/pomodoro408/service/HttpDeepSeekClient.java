@@ -60,6 +60,11 @@ public class HttpDeepSeekClient implements DeepSeekClient {
         return executeComplete(messages, 49152, false, true);
     }
 
+    @Override
+    public ChatResult reviewCard(List<ChatMessage> messages) {
+        return executeComplete(messages, 32768, true, true);
+    }
+
     private ChatResult executeComplete(List<ChatMessage> messages, int maxTokens, boolean jsonObjectMode, boolean card) {
         AppProperties.DeepSeekProperties cfg = requireConfigured();
 
