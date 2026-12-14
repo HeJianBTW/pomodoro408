@@ -411,10 +411,18 @@ struct ReviewTabView: View {
         let tz = TimeZone.current
         var buckets: [String: [LocalReviewCard]] = [:]
         for card in reviewed {
-            let day = reviewedDayKey(for: card, timeZone: tz)
+            let session = card.sourceSessionId.flatMap { sessionsById[$0] }
+            let day = reviewedDayKey(for: card, session: session, timeZone: tz)
             buckets[day, default: []].append(card)
         }
-        let dayGroups = buckets.keys.sorted(by: >).map { (day: $0, cards: buckets[$0] ?? []) }
+        let dayGroups = buckets.keys.sorted(by: >).map { day in
+            let sortedCards = (buckets[day] ?? []).sorted { lhs, rhs in
+                let lTs = lhs.sourceSessionId.flatMap { sessionsById[$0]?.startedAt } ?? lhs.createdAt
+                let rTs = rhs.sourceSessionId.flatMap { sessionsById[$0]?.startedAt } ?? rhs.createdAt
+                return lTs > rTs
+            }
+            return (day: day, cards: sortedCards)
+        }
 
         return ScrollView {
             if reviewed.isEmpty {
@@ -518,9 +526,10 @@ struct ReviewTabView: View {
 
     private func reviewedDayKey(
         for card: LocalReviewCard,
+        session: LocalStudySession?,
         timeZone: TimeZone
     ) -> String {
-        let timestamp = card.lastReviewedAt ?? card.updatedAt
+        let timestamp = session?.startedAt ?? card.createdAt
         if let date = try? UtcTimestamp.parse(timestamp) {
             return UtcTimestamp.localCalendarDateString(date, timeZone: timeZone)
         }
@@ -681,7 +690,7 @@ private struct ReviewQaFloatingButton: View {
             HStack {
                 Spacer(minLength: 0)
                 Button(action: action) {
-                    SumiCharacterView(mood: .badge, size: 34)
+                    ReviewQaFabGlyph(diameter: diameter)
                         .frame(width: diameter, height: diameter)
                         .contentShape(Circle())
                 }
@@ -721,12 +730,166 @@ private struct ReviewQaFloatingButton: View {
 
     private func updatePlacement(_ newPlacement: ReviewTabBarPlacement?) {
         guard placement != newPlacement else { return }
-        let changedRows = placement?.isInline != newPlacement?.isInline
-        withAnimation(nil) {
-            if reduceMotion && changedRows && placement != nil {
-                placementOpacity = 0
+        let oldPlacement = placement
+        let changedRows = oldPlacement?.isInline != newPlacement?.isInline
+        let jumpDistance = abs((oldPlacement?.bottomInset ?? 0) - (newPlacement?.bottomInset ?? 0))
+
+        if oldPlacement == nil {
+            withAnimation(nil) {
+                placement = newPlacement
             }
-            placement = newPlacement
+            return
+        }
+
+        if reduceMotion {
+            withAnimation(nil) {
+                if changedRows {
+                    placementOpacity = 0
+                }
+                placement = newPlacement
+            }
+            return
+        }
+
+        // Smoothly glide with a damped spring whenever the tab bar collapses/expands in a step,
+        // while staying 1:1 locked during small frame-by-frame presentation tracking.
+        if changedRows || jumpDistance > 12 {
+            withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) {
+                placement = newPlacement
+            }
+        } else {
+            withAnimation(nil) {
+                placement = newPlacement
+            }
+        }
+    }
+}
+
+/// Monoline tilted-listening Sumi mochi face for the Review card Q&A FAB:
+/// squishy pear-shaped contour with an intentional top-right notch holding a Mist Ice Blue `?`,
+/// soft diffused cheeks, and attentive gently blinking eyes.
+private struct ReviewQaFabGlyph: View {
+    let diameter: CGFloat
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var breathe = false
+    @State private var isBlinking = false
+
+    private var inkColor: Color {
+        colorScheme == .dark
+            ? Color(red: 0.93, green: 0.95, blue: 0.97)
+            : Color(red: 0.14, green: 0.16, blue: 0.19)
+    }
+
+    private var accentColor: Color {
+        Color(red: 0.52, green: 0.78, blue: 0.97)
+    }
+
+    var body: some View {
+        ZStack {
+            // Soft diffused cheek blush
+            HStack(spacing: 13) {
+                Ellipse()
+                    .fill(accentColor.opacity(colorScheme == .dark ? 0.24 : 0.22))
+                    .frame(width: 7.0, height: 4.0)
+                    .blur(radius: 2.0)
+                Ellipse()
+                    .fill(accentColor.opacity(colorScheme == .dark ? 0.24 : 0.22))
+                    .frame(width: 7.0, height: 4.0)
+                    .blur(radius: 2.0)
+            }
+            .offset(x: -1.0, y: 4.8)
+            .rotationEffect(.degrees(-6))
+
+            // Monoline tilted Sumi mochi contour with top-right notch + attentive listening eyes
+            Canvas { context, size in
+                let scale = size.width / 52.0
+                var ctx = context
+                ctx.scaleBy(x: scale, y: scale)
+
+                ctx.translateBy(x: 25.5, y: 26.5)
+                ctx.rotate(by: .degrees(-6))
+                ctx.translateBy(x: -25.5, y: -26.5)
+
+                var contour = Path()
+                contour.move(to: CGPoint(x: 38.6, y: 24.8))
+                contour.addCurve(
+                    to: CGPoint(x: 36.2, y: 36.4),
+                    control1: CGPoint(x: 40.6, y: 30.2),
+                    control2: CGPoint(x: 39.6, y: 34.4)
+                )
+                contour.addCurve(
+                    to: CGPoint(x: 25.2, y: 38.4),
+                    control1: CGPoint(x: 33.2, y: 38.1),
+                    control2: CGPoint(x: 29.4, y: 38.4)
+                )
+                contour.addCurve(
+                    to: CGPoint(x: 13.8, y: 36.2),
+                    control1: CGPoint(x: 20.6, y: 38.4),
+                    control2: CGPoint(x: 16.6, y: 38.0)
+                )
+                contour.addCurve(
+                    to: CGPoint(x: 13.4, y: 22.8),
+                    control1: CGPoint(x: 10.6, y: 34.0),
+                    control2: CGPoint(x: 10.8, y: 28.4)
+                )
+                contour.addCurve(
+                    to: CGPoint(x: 25.4, y: 13.6),
+                    control1: CGPoint(x: 15.8, y: 17.4),
+                    control2: CGPoint(x: 20.2, y: 13.6)
+                )
+                contour.addCurve(
+                    to: CGPoint(x: 28.4, y: 14.0),
+                    control1: CGPoint(x: 26.6, y: 13.6),
+                    control2: CGPoint(x: 27.6, y: 13.8)
+                )
+                ctx.stroke(
+                    contour,
+                    with: .color(inkColor.opacity(0.88)),
+                    style: StrokeStyle(lineWidth: 1.9, lineCap: .round, lineJoin: .round)
+                )
+
+                // Attentive listening eyes with gentle blink
+                var face = ctx
+                face.translateBy(x: 25.4, y: 26.4)
+                let h: CGFloat = isBlinking ? 1.1 : 4.6
+                let leftEye = CGRect(x: -6.8, y: -h / 2, width: 3.0, height: h)
+                let rightEye = CGRect(x: 3.4, y: -h / 2 - 0.3, width: 3.0, height: h)
+                face.fill(Path(roundedRect: leftEye, cornerRadius: 1.5), with: .color(inkColor))
+                face.fill(Path(roundedRect: rightEye, cornerRadius: 1.5), with: .color(inkColor))
+            }
+            .offset(y: reduceMotion ? 0 : (breathe ? -0.45 : 0.45))
+
+            // Mist Ice Blue `?` integrated into the top-right contour notch
+            Text("?")
+                .font(.system(size: 13.5, weight: .bold, design: .rounded))
+                .foregroundStyle(accentColor)
+                .shadow(color: accentColor.opacity(0.35), radius: 2.5)
+                .offset(x: 10.2, y: -9.8)
+                .scaleEffect(reduceMotion ? 1.0 : (breathe ? 1.06 : 0.95))
+        }
+        .frame(width: diameter, height: diameter)
+        .clipShape(Circle())
+        .onAppear {
+            guard !reduceMotion else { return }
+            withAnimation(.easeInOut(duration: 2.6).repeatForever(autoreverses: true)) {
+                breathe = true
+            }
+        }
+        .task(id: !reduceMotion) {
+            guard !reduceMotion else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(4.0))
+                guard !Task.isCancelled else { break }
+                withAnimation(.easeInOut(duration: 0.08)) {
+                    isBlinking = true
+                }
+                try? await Task.sleep(for: .milliseconds(105))
+                withAnimation(.easeOut(duration: 0.12)) {
+                    isBlinking = false
+                }
+            }
         }
     }
 }

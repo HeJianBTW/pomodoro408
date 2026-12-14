@@ -7,6 +7,8 @@ enum MonolithPalette {
     static let iceBlueLight = Color(red: 75.0 / 255.0, green: 123.0 / 255.0, blue: 168.0 / 255.0)
     /// Soft warm amber for paused state (#E8C59A)
     static let warmAmber = Color(red: 232.0 / 255.0, green: 197.0 / 255.0, blue: 154.0 / 255.0)
+    /// Soft mint for mastered / completed knowledge states (#7AD9B3)
+    static let softMint = Color(red: 122.0 / 255.0, green: 217.0 / 255.0, blue: 179.0 / 255.0)
     /// Neutral graphite dark canvas (#111214)
     static let graphiteCanvas = Color(red: 17.0 / 255.0, green: 18.0 / 255.0, blue: 20.0 / 255.0)
     /// Neutral graphite dark card (#1B1C20)

@@ -129,7 +129,7 @@ private struct RootTabView: View {
                 .tag(AppTab.history)
 
             StatsTabView()
-                .tabItem { Label("图谱", systemImage: "point.3.connected.trianglepath.dotted") }
+                .tabItem { Label("脉络", systemImage: "point.3.connected.trianglepath.dotted") }
                 .tag(AppTab.stats)
         }
         .tint(MonolithPalette.accent(for: colorScheme))

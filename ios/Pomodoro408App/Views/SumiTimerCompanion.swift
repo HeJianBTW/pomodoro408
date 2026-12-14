@@ -6,11 +6,14 @@ struct SumiTimerCompanion: View {
     let jump: Date
     let look: Date
     let direction: Double
+    var isTracking: Bool = false
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var scene
     @State private var changed = Date.distantPast
     @State private var previous = Pose.idle
+    @State private var lookStart = Date.distantPast
+    @State private var lookEnd = Date.distantPast
 
     var body: some View {
         TimelineView(.animation(minimumInterval: 1 / 60, paused: reduced || scene != .active)) { tick in
@@ -22,6 +25,23 @@ struct SumiTimerCompanion: View {
             previous = old
             changed = Date()
         }
+        .onChange(of: look) { _, newLook in
+            if newLook >= lookEnd {
+                lookStart = newLook
+            }
+            lookEnd = max(lookEnd, newLook.addingTimeInterval(1.18))
+        }
+        .onChange(of: isTracking) { _, tracking in
+            let now = Date()
+            if tracking {
+                if now >= lookEnd {
+                    lookStart = now
+                }
+                lookEnd = .distantFuture
+            } else if lookEnd == .distantFuture {
+                lookEnd = now.addingTimeInterval(0.45)
+            }
+        }
         .accessibilityHidden(true)
     }
 
@@ -30,14 +50,15 @@ struct SumiTimerCompanion: View {
         func pulse(_ x: Double, _ w: Double) -> Double { exp(-pow(x / w, 2)) }
         let t = reduced ? 0 : date.timeIntervalSinceReferenceDate
         let j = date.timeIntervalSince(jump)
-        let k = date.timeIntervalSince(look)
         let q = clamp((j - 0.29) / 0.46)
         let fly = reduced || pose != .idle ? 0 : 4 * q * (1 - q)
         let kick = fly * fly
         let squash = reduced || pose != .idle ? 0 :
             0.088 * pulse(j - 0.228, 0.062) - 0.035 * pulse(j - 0.318, 0.045)
             + 0.072 * pulse(j - 0.796, 0.046) - 0.016 * pulse(j - 0.88, 0.06)
-        let focus = reduced || pose != .idle || look < jump ? 0 : clamp(k * 6) * clamp((1.18 - k) * 4)
+        let rampIn = clamp(date.timeIntervalSince(lookStart) * 6)
+        let rampOut = isTracking ? 1.0 : clamp(lookEnd.timeIntervalSince(date) * 4)
+        let focus = reduced || pose != .idle || (!isTracking && look < jump) ? 0 : rampIn * rampOut
         let progress = reduced ? 1 : clamp(date.timeIntervalSince(changed) / (pose == .idle ? 0.2 : 0.32))
         let mix = progress * progress * (3 - 2 * progress)
         func weight(_ target: Pose) -> Double {

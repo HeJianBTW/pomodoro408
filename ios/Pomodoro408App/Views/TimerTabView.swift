@@ -25,8 +25,12 @@ struct TimerTabView: View {
     @Query(filter: #Predicate<LocalReviewCard> { $0.deletedAt == nil && $0.reviewStatusRaw != "REVIEWED" })
     private var pendingReviewCards: [LocalReviewCard]
 
-    @State private var showTaskPickerSheet = false
-    @State private var renamingTask: String?
+    private enum TaskEditorMode: Equatable {
+        case create
+        case rename(String)
+    }
+
+    @State private var taskEditorMode: TaskEditorMode?
     @Namespace private var taskSelection
 
     @State private var showSummarySheet = false
@@ -40,6 +44,7 @@ struct TimerTabView: View {
     @State private var jump = Date.distantPast
     @State private var look = Date.distantPast
     @State private var direction = 0.0
+    @State private var isScrollingPills = false
     @State private var isPokingSumi = false
     @State private var savedDuration: Int?
 
@@ -76,7 +81,7 @@ struct TimerTabView: View {
                     .accessibilityHidden(timer != nil)
 
                 GeometryReader { sumiGeo in
-                    SumiTimerCompanion(pose: pose, jump: jump, look: look, direction: direction)
+                    SumiTimerCompanion(pose: pose, jump: jump, look: look, direction: direction, isTracking: isScrollingPills)
                         .scaleEffect(
                             x: isPokingSumi && !reduceMotion ? 1.055 : 1.0,
                             y: isPokingSumi && !reduceMotion ? 0.915 : 1.0,
@@ -133,6 +138,16 @@ struct TimerTabView: View {
                     .disabled(timer != nil)
                     .accessibilityHidden(timer != nil)
             }
+            .ignoresSafeArea(.keyboard, edges: .bottom)
+            .overlay {
+                if let editorMode = taskEditorMode {
+                    taskEditorOverlay(mode: editorMode)
+                }
+            }
+            .animation(
+                reduceMotion ? .easeInOut(duration: 0.15) : .spring(response: 0.28, dampingFraction: 0.86),
+                value: taskEditorMode
+            )
             .background((colorScheme == .dark ? Color(red: 0.071, green: 0.078, blue: 0.09) : Color(white: 0.98)).ignoresSafeArea())
             .animation(MonolithMotion.controlSpring(reduceMotion: reduceMotion), value: timer != nil)
             .animation(MonolithMotion.controlSpring(reduceMotion: reduceMotion), value: timer?.state)
@@ -198,9 +213,7 @@ struct TimerTabView: View {
     private func headerRow(total: Int) -> some View {
         HStack(alignment: .center) {
             VStack(alignment: .leading, spacing: 3) {
-                Text("Sumi")
-                    .font(.system(.largeTitle, design: .rounded, weight: .bold))
-                    .tracking(-1.2)
+                sumiWordmark
                 Text(total > 0 ? "今日累计 " + MonolithDurationFormatter.compactChinese(seconds: total) : Self.todayDateSubtitle())
                     .font(.subheadline)
                     .monospacedDigit()
@@ -223,6 +236,31 @@ struct TimerTabView: View {
                 .accessibilityLabel("设置")
             }
         }
+    }
+
+    private var sumiWordmark: some View {
+        let sparkColor = Color(red: 0.52, green: 0.78, blue: 0.97)
+        return HStack(alignment: .firstTextBaseline, spacing: 0) {
+            Text("Sum")
+                .font(.system(size: 35, weight: .semibold, design: .serif).italic())
+                .tracking(-0.5)
+            Text("ı")
+                .font(.system(size: 35, weight: .semibold, design: .serif).italic())
+                .overlay(alignment: .top) {
+                    Canvas { ctx, size in
+                        var c = ctx
+                        let s = min(size.width, size.height) / 192.0
+                        c.translateBy(x: size.width / 2, y: size.height / 2)
+                        c.scaleBy(x: s, y: s)
+                        c.translateBy(x: -752, y: -188)
+                        c.fill(SumiTimerCompanion.spark, with: .color(sparkColor))
+                    }
+                    .frame(width: 11, height: 11)
+                    .offset(x: 3.5, y: 2.5)
+                }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Sumi")
     }
 
     private var upgradedTaskChipsRow: some View {
@@ -287,7 +325,7 @@ struct TimerTabView: View {
                                 .contextMenu {
                                     if coordinator.activeTimer == nil {
                                         Button {
-                                            renamingTask = task
+                                            taskEditorMode = .rename(task)
                                         } label: {
                                             Label("重命名", systemImage: "pencil")
                                         }
@@ -300,35 +338,25 @@ struct TimerTabView: View {
                                         }
                                     }
                                 }
-                                .popover(
-                                    isPresented: Binding(
-                                        get: { renamingTask == task },
-                                        set: { if !$0 { renamingTask = nil } }
-                                    ),
-                                    attachmentAnchor: .rect(.bounds),
-                                    arrowEdge: .top
-                                ) {
-                                    TaskTitlePopover(
-                                        title: "重命名任务",
-                                        placeholder: "输入新的任务名称…",
-                                        initialText: task,
-                                        actionTitle: "保存"
-                                    ) { newName in
-                                        coordinator.renameCustomTask(task, to: newName)
-                                    }
-                                    .presentationCompactAdaptation(.popover)
-                                }
                             }
                         }
                     }
                     .contentMargins(.leading, 22, for: .scrollContent)
                     .contentMargins(.trailing, 18, for: .scrollContent)
-                    .modifier(HorizontalScrollGazeModifier { deltaX in
-                        guard coordinator.activeTimer == nil, abs(deltaX) > 1.2 else { return }
-                        let targetDir = deltaX > 0 ? 0.85 : -0.85
-                        direction = min(1.0, max(-1.0, direction * 0.65 + targetDir * 0.35))
-                        look = Date()
-                    })
+                    .modifier(HorizontalScrollGazeModifier(
+                        onScrollingChanged: { active in
+                            guard coordinator.activeTimer == nil else {
+                                isScrollingPills = false
+                                return
+                            }
+                            isScrollingPills = active
+                        },
+                        onNormalizedProgress: { progress in
+                            guard coordinator.activeTimer == nil, isScrollingPills else { return }
+                            let target = (progress * 2.0 - 1.0) * 0.72
+                            direction = min(0.75, max(-0.75, target))
+                        }
+                    ))
                     .onAppear {
                         proxy.scrollTo(coordinator.selectedTaskName, anchor: .center)
                     }
@@ -352,7 +380,7 @@ struct TimerTabView: View {
             .frame(height: 44)
 
             Button {
-                showTaskPickerSheet = true
+                taskEditorMode = .create
             } label: {
                 Image(systemName: "plus")
                     .font(.system(size: 15, weight: .semibold))
@@ -363,13 +391,34 @@ struct TimerTabView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(MonolithPressButtonStyle())
-            .popover(isPresented: $showTaskPickerSheet, attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
-                TaskTitlePopover(
-                    title: "新建任务",
-                    placeholder: "例如：阅读、Java 面试…",
-                    initialText: "",
-                    actionTitle: "添加"
-                ) { name in
+            .padding(.trailing, 16)
+            .accessibilityLabel("新建任务")
+        }
+    }
+
+    @ViewBuilder
+    private func taskEditorOverlay(mode: TaskEditorMode) -> some View {
+        let isCreate = (mode == .create)
+        let existingName: String = {
+            if case let .rename(name) = mode { return name }
+            return ""
+        }()
+
+        ZStack(alignment: .top) {
+            Color.black.opacity(colorScheme == .dark ? 0.44 : 0.22)
+                .ignoresSafeArea()
+                .onTapGesture {
+                    taskEditorMode = nil
+                }
+
+            TaskTitlePopover(
+                title: isCreate ? "新建任务" : "重命名任务",
+                placeholder: isCreate ? "例如：阅读、Java 面试…" : "输入新的任务名称…",
+                initialText: existingName,
+                actionTitle: isCreate ? "添加" : "保存",
+                onDismiss: { taskEditorMode = nil }
+            ) { name in
+                if isCreate {
                     let err = coordinator.addCustomTask(name)
                     if err == nil {
                         direction = 0.4
@@ -377,12 +426,19 @@ struct TimerTabView: View {
                         celebrationBannerText = nil
                     }
                     return err
+                } else {
+                    return coordinator.renameCustomTask(existingName, to: name)
                 }
-                .presentationCompactAdaptation(.popover)
             }
-            .padding(.trailing, 16)
-            .accessibilityLabel("新建任务")
+            .padding(.horizontal, 22)
+            .padding(.top, 118)
+            .transition(
+                reduceMotion
+                    ? .opacity
+                    : .opacity.combined(with: .scale(scale: 0.94, anchor: .topTrailing))
+            )
         }
+        .ignoresSafeArea(.keyboard, edges: .bottom)
     }
 
     private static func todayDateSubtitle() -> String {
@@ -793,15 +849,23 @@ private struct SessionSummarySheet: View {
 // MARK: - Scroll-to-Gaze Helper
 
 private struct HorizontalScrollGazeModifier: ViewModifier {
-    let onHorizontalDelta: (CGFloat) -> Void
+    let onScrollingChanged: (Bool) -> Void
+    let onNormalizedProgress: (Double) -> Void
 
     func body(content: Content) -> some View {
         if #available(iOS 18.0, *) {
-            content.onScrollGeometryChange(for: CGFloat.self) { geo in
-                geo.contentOffset.x
-            } action: { oldValue, newValue in
-                onHorizontalDelta(newValue - oldValue)
-            }
+            content
+                .onScrollPhaseChange { _, newPhase in
+                    onScrollingChanged(newPhase == .interacting || newPhase == .decelerating)
+                }
+                .onScrollGeometryChange(for: Double.self) { geo in
+                    let maxScroll = geo.contentSize.width - geo.containerSize.width
+                    guard maxScroll > 4 else { return 0.5 }
+                    let raw = (geo.contentOffset.x + geo.contentInsets.leading) / maxScroll
+                    return min(1.0, max(0.0, Double(raw)))
+                } action: { _, newProgress in
+                    onNormalizedProgress(newProgress)
+                }
         } else {
             content
         }
@@ -811,12 +875,13 @@ private struct HorizontalScrollGazeModifier: ViewModifier {
 // MARK: - Anchored Liquid Glass Task Title Popover (Create / Rename)
 
 private struct TaskTitlePopover: View {
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.displayScale) private var displayScale
 
     let title: String
     let placeholder: String
     let actionTitle: String
+    let onDismiss: () -> Void
     let onCommit: (String) -> String?
 
     @State private var draftName: String
@@ -828,11 +893,13 @@ private struct TaskTitlePopover: View {
         placeholder: String,
         initialText: String,
         actionTitle: String,
+        onDismiss: @escaping () -> Void,
         onCommit: @escaping (String) -> String?
     ) {
         self.title = title
         self.placeholder = placeholder
         self.actionTitle = actionTitle
+        self.onDismiss = onDismiss
         self.onCommit = onCommit
         _draftName = State(initialValue: initialText)
     }
@@ -841,11 +908,24 @@ private struct TaskTitlePopover: View {
         let accent = MonolithPalette.accent(for: colorScheme)
         let trimmed = draftName.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        VStack(alignment: .leading, spacing: 10) {
-            Text(title)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.primary)
-                .padding(.horizontal, 2)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                Spacer()
+                Button {
+                    onDismiss()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 28, height: 28)
+                        .background(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.06), in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("关闭")
+            }
 
             HStack(spacing: 8) {
                 TextField(placeholder, text: $draftName)
@@ -863,8 +943,8 @@ private struct TaskTitlePopover: View {
                 .disabled(trimmed.isEmpty)
                 .buttonStyle(.plain)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 11)
             .monolithGlassCapsule(interactive: false)
 
             if let errorMessage {
@@ -874,8 +954,9 @@ private struct TaskTitlePopover: View {
                     .padding(.horizontal, 4)
             }
         }
-        .padding(14)
-        .frame(width: 268)
+        .padding(16)
+        .frame(maxWidth: .infinity)
+        .monolithGlassCard(cornerRadius: 22)
         .onAppear {
             isFocused = true
         }
@@ -890,7 +971,7 @@ private struct TaskTitlePopover: View {
             let feedback = UISelectionFeedbackGenerator()
             feedback.selectionChanged()
             errorMessage = nil
-            dismiss()
+            onDismiss()
         }
     }
 }

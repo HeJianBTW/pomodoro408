@@ -53,6 +53,8 @@ final class AppCoordinator {
     private var autoCardPullTask: Task<Void, Never>?
 
     let modelContext: ModelContext
+    let masteryStore = CardMasteryStore()
+    let topicWeaveStore = TopicWeaveStore()
     private let timerEngine = TimerEngine()
     private let transport: any SyncTransport
     let syncStore: SwiftDataSyncStore
@@ -464,6 +466,7 @@ final class AppCoordinator {
         }
 
         var currentSilent = silent
+        var transientRetryRemaining = 1
         while true {
             syncPendingResync = false
             // Re-read current server URL & token on each round so mid-flight settings changes take effect immediately.
@@ -494,6 +497,7 @@ final class AppCoordinator {
                 case .alreadyInFlight:
                     syncPendingResync = true
                 case .synced:
+                    transientRetryRemaining = 1
                     syncPendingResync = syncPendingResync || syncStore.needsReviewCardResync
                     autoSyncState = .synced
                     if !currentSilent {
@@ -512,6 +516,15 @@ final class AppCoordinator {
                     lastStatusMessage = detail
                     return
                 case .retryableError(let msg):
+                    if transientRetryRemaining > 0 {
+                        transientRetryRemaining -= 1
+                        try? await Task.sleep(for: .milliseconds(1200))
+                        guard !Task.isCancelled else {
+                            autoSyncState = .idle
+                            return
+                        }
+                        continue
+                    }
                     autoSyncState = .failed("离线待上传")
                     if !currentSilent {
                         lastStatusMessage = "暂时离线，记录已保存在本地（\(msg)）"
@@ -526,6 +539,15 @@ final class AppCoordinator {
                 currentSilent = true
                 continue
             } catch {
+                if transientRetryRemaining > 0 {
+                    transientRetryRemaining -= 1
+                    try? await Task.sleep(for: .milliseconds(1200))
+                    guard !Task.isCancelled else {
+                        autoSyncState = .idle
+                        return
+                    }
+                    continue
+                }
                 autoSyncState = .failed("同步异常")
                 if !currentSilent {
                     lastStatusMessage = "同步异常：\(error.localizedDescription)"
@@ -679,6 +701,48 @@ final class AppCoordinator {
             modelContext.rollback()
             lastStatusMessage = "保存复习状态失败：\(error.localizedDescription)"
             return nil
+        }
+    }
+
+    func setCardMastery(cardId: String, level: CardMasteryStore.MasteryLevel) {
+        switch level {
+        case .familiar, .mastered:
+            masteryStore.snooze(cardId: cardId, level: level)
+            _ = markReviewCardReviewed(id: cardId)
+        case .learning:
+            masteryStore.wakeUp(cardId: cardId)
+            reopenReviewCardAsPending(id: cardId)
+        }
+    }
+
+    func reopenReviewCardAsPending(id cardId: String) {
+        do {
+            let desc = FetchDescriptor<LocalReviewCard>(
+                predicate: #Predicate { $0.id == cardId && $0.deletedAt == nil }
+            )
+            guard let card = try modelContext.fetch(desc).first,
+                  card.reviewStatus != .PENDING else {
+                return
+            }
+            let now = try UtcTimestamp.format(Date())
+            card.reviewStatus = .PENDING
+            card.updatedAt = now
+            card.reviewOnlyUpdate = true
+            card.reviewBaseSeq = card.syncSeq ?? card.reviewBaseSeq
+            card.localRevision += 1
+            card.syncState = .PENDING
+            try modelContext.save()
+            triggerAutoSync()
+        } catch {
+            modelContext.rollback()
+            lastStatusMessage = "放回待复习失败：\(error.localizedDescription)"
+        }
+    }
+
+    func resurfaceDueCards(cardIds: [String]) {
+        guard !cardIds.isEmpty else { return }
+        for cardId in cardIds {
+            setCardMastery(cardId: cardId, level: .learning)
         }
     }
 
@@ -1036,5 +1100,118 @@ final class AppCoordinator {
             }
             throw CardQaError.network("网络请求失败：\(error.localizedDescription)")
         }
+    }
+
+    // MARK: - Living Topic Weave API
+
+    private struct TopicWeaveCardPayload: Encodable {
+        let id: String
+        let title: String
+        let summary: String
+        let rawNote: String
+    }
+
+    private struct TopicWeaveRequestPayload: Encodable {
+        let topicName: String
+        let cards: [TopicWeaveCardPayload]
+    }
+
+    func weaveTopic(
+        topicName: String,
+        cards: [LocalReviewCard],
+        fingerprint: String,
+        force: Bool = false
+    ) async {
+        guard !cards.isEmpty else { return }
+        if topicWeaveStore.isWeaving(topicName) { return }
+        if !force, !topicWeaveStore.isStale(topicName: topicName, currentFingerprint: fingerprint) {
+            return
+        }
+
+        let normalizedBase = Self.normalizeServerURL(serverBaseURLString)
+        let token = KeychainTokenStore.loadToken().trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalizedBase.isEmpty, !token.isEmpty,
+              let url = URL(string: "\(normalizedBase)/api/v1/topics/weave") else {
+            topicWeaveStore.failWeaving(topicName: topicName, message: "请先在设置中配置服务器地址与 API Token")
+            return
+        }
+
+        topicWeaveStore.beginWeaving(topicName)
+
+        let cardPayloads = cards.prefix(40).map { card in
+            TopicWeaveCardPayload(
+                id: card.id,
+                title: card.title,
+                summary: Self.extractPlainSummary(from: card.reviewHtml),
+                rawNote: String((card.rawNote ?? "").prefix(500))
+            )
+        }
+
+        do {
+            var request = URLRequest(url: url)
+            request.httpMethod = "POST"
+            request.timeoutInterval = 60
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONEncoder().encode(
+                TopicWeaveRequestPayload(topicName: topicName, cards: cardPayloads)
+            )
+
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard let http = response as? HTTPURLResponse else {
+                topicWeaveStore.failWeaving(topicName: topicName, message: "服务端响应异常")
+                return
+            }
+            guard (200..<300).contains(http.statusCode) else {
+                if let err = try? JSONDecoder().decode(CardQaErrorReply.self, from: data),
+                   let msg = err.message, !msg.isEmpty {
+                    topicWeaveStore.failWeaving(topicName: topicName, message: msg)
+                } else {
+                    topicWeaveStore.failWeaving(topicName: topicName, message: "串联失败（HTTP \(http.statusCode)）")
+                }
+                return
+            }
+
+            let decoded = try JSONDecoder().decode(TopicWeaveResult.self, from: data)
+            topicWeaveStore.finishWeaving(
+                topicName: topicName,
+                fingerprint: fingerprint,
+                cardCount: cards.count,
+                result: decoded
+            )
+        } catch {
+            topicWeaveStore.failWeaving(topicName: topicName, message: "网络异常：\(error.localizedDescription)")
+        }
+    }
+
+    private static let weaveStyleRegex = try? NSRegularExpression(pattern: "(?is)<(head|style|script)\\b[^>]*>.*?</\\1>")
+    private static let weaveTagRegex = try? NSRegularExpression(pattern: "<[^>]+>")
+
+    private static func extractPlainSummary(from html: String?) -> String {
+        guard let html, !html.isEmpty else { return "" }
+        var text = html
+        if let weaveStyleRegex {
+            text = weaveStyleRegex.stringByReplacingMatches(
+                in: text,
+                range: NSRange(text.startIndex..., in: text),
+                withTemplate: " "
+            )
+        }
+        if let weaveTagRegex {
+            text = weaveTagRegex.stringByReplacingMatches(
+                in: text,
+                range: NSRange(text.startIndex..., in: text),
+                withTemplate: " "
+            )
+        }
+        let compact = text
+            .replacingOccurrences(of: "&nbsp;", with: " ")
+            .replacingOccurrences(of: "&amp;", with: "&")
+            .replacingOccurrences(of: "&lt;", with: "<")
+            .replacingOccurrences(of: "&gt;", with: ">")
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        return String(compact.prefix(700))
     }
 }

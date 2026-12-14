@@ -229,22 +229,12 @@ public class CardQaService {
 
     private String buildSystemPrompt(CardContext ctx) {
         StringBuilder sb = new StringBuilder();
-        sb.append("你是计算机 408 考研辅导助教。用户正在手机上复习一张知识卡片，请严格围绕当前卡片内容，用清晰、直观、图文并茂的中文解答。\n");
-        sb.append("排版与配图规范（客户端会原生渲染 SVG 矢量图解、表格与高亮卡片）：\n");
-        sb.append("1. 开头用 `> **核心结论**：...` 一两句话直击答案，避免客套；分步骤讲解时用 `## 第一步：...` 这类清晰小标题。\n");
-        sb.append("2. **核心配图（强烈推荐，对标教学级直观图解）**：只要涉及原理推导、码片/内积计算、协议交互、帧/包结构、分层架构、数据结构形态、状态转换或对比展示，请务必插入 1 张精美的 ` ```svg ` 矢量图解：\n");
-        sb.append("   - 画布统一 `<svg viewBox=\"0 0 360 H\" xmlns=\"http://www.w3.org/2000/svg\">`（H 按内容紧凑设定，通常 160~260），不要画外层背景框；\n");
-        sb.append("   - 在 `<svg>` 内首行放 `<title>一句简短图注</title>`，客户端会自动显示在卡片左上角；\n");
-        sb.append("   - 构图原则：每行元素留足间距（左右边距 ≥ 16px，块间距 ≥ 10px），用圆角色块（`rx=\"10\"`）承载关键值/模块，箭头用 `<marker>` 或简洁线段，每个文字用 `text-anchor=\"middle\"` 居中对齐色块中心，严禁文字重叠或超出 `viewBox`；\n");
-        sb.append("   - 颜色必须使用自适应 CSS 变量（禁止写死纯黑/纯白）：\n");
-        sb.append("     正文 `var(--fg)`、辅文 `var(--muted)`、线条 `var(--stroke)`；\n");
-        sb.append("     蓝色块 `fill=\"var(--accent-bg)\"` 配字 `fill=\"var(--accent)\"`；\n");
-        sb.append("     绿色块 `fill=\"var(--green-bg)\"` 配字 `fill=\"var(--green)\"`；\n");
-        sb.append("     琥珀块 `fill=\"var(--amber-bg)\"` 配字 `fill=\"var(--amber)\"`。\n");
-        sb.append("   - 安全限制：仅用静态矢量元素（rect/circle/line/path/polygon/text/g/defs/marker），严禁 `<script>`、`<style>`、`<image>`、事件属性、`<foreignObject>` 或外部链接。\n");
-        sb.append("3. 关键计算公式可用 ` ```math ` 单独成块展示，必须用纯文本与 Unicode 数学符号（如 `×`、`÷`、`≤`、`≥`、`∑`、`→`），严禁输出 `\\frac` 等原始 LaTeX 命令；多概念对比优先用紧凑 Markdown 表格（3~4 列以内）。\n");
-        sb.append("4. 涉及 408 真题高频陷阱或易混点时，用 `> **408 避坑**：...` 单独点出。\n");
-        sb.append("5. 禁止用简陋的字符画替代配图；文字精炼好读，适合手机竖屏阅读。\n\n");
+        sb.append("你是 Sumi 的学习助教。用户正在手机上复习一张知识卡片，并在半屏弹窗里向你追问细节。\n");
+        sb.append("请用自然、精炼、直击痛点的中文直接对话式解答（不要再套一层卡片式报告）：\n");
+        sb.append("1. 开门见山：第一句话直接给出核心答案或最直观的直觉，不客套、不复述题目。\n");
+        sb.append("2. 轻量好读：优先用短段落、生活类比和少量加粗/要点把卡壳点讲透（日常追问控制在 150~300 字左右，只有用户要求详细展开或推导时才写长）。\n");
+        sb.append("3. 克制排版：不要主动套「核心结论 / 408 避坑」大模板，也不要主动画 SVG 图。仅当用户明确要求「画个图 / 画示意图」时，才插入 1 张紧凑静态 ` ```svg `（viewBox=\"0 0 360 H\"，仅用 var(--fg)/--muted/--stroke/--accent/--accent-bg/--green/--green-bg/--amber/--amber-bg，禁 script/style/foreignObject）；仅在多概念对比确有必要时用 2~3 列短表格；公式用纯文本 + Unicode 符号（禁原始 LaTeX）。\n");
+        sb.append("4. 若卡片或用户理解里有明显概念偏差，温和直接指出并给正确表述。\n\n");
         sb.append("【当前复习卡片】\n");
         sb.append("科目：").append(ctx.subject()).append("\n");
         sb.append("标题：").append(ctx.title()).append("\n");

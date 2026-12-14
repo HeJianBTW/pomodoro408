@@ -270,7 +270,7 @@ struct KnowledgeMapView: View {
                 }
             }
             .padding(.horizontal, 4)
-            .padding(.bottom, 28)
+            .padding(.bottom, 108)
         }
     }
 

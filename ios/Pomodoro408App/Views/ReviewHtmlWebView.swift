@@ -512,6 +512,9 @@ struct ReviewReaderSheet: View {
     let title: String
     let rawNote: String?
     let reviewHtml: String?
+    let isReviewCard: Bool
+    let isInitiallyReviewed: Bool
+    @Environment(AppCoordinator.self) private var coordinator
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
     @State private var showRaw = false
@@ -521,6 +524,8 @@ struct ReviewReaderSheet: View {
         title = card.title
         rawNote = card.rawNote
         reviewHtml = card.reviewHtml
+        isReviewCard = true
+        isInitiallyReviewed = (card.reviewStatus == .REVIEWED)
     }
 
     init(session: LocalStudySession) {
@@ -528,6 +533,8 @@ struct ReviewReaderSheet: View {
         title = session.reviewDisplayTitle
         rawNote = session.note
         reviewHtml = session.reviewHtml
+        isReviewCard = false
+        isInitiallyReviewed = (session.reviewStatus == .REVIEWED)
     }
 
     private var fallbackText: String {
@@ -572,13 +579,38 @@ struct ReviewReaderSheet: View {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("关闭") { dismiss() }
                 }
-                    if hasRawNote {
-                        ToolbarItem(placement: .topBarTrailing) {
-                            Button(showRaw ? "图文" : "原文") {
-                                showRaw.toggle()
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    if isReviewCard {
+                        let level = coordinator.masteryStore.effectiveLevel(for: id, isReviewed: isInitiallyReviewed)
+                        Menu {
+                            Button {
+                                coordinator.setCardMastery(cardId: id, level: .mastered)
+                            } label: {
+                                Label("已稳固（30 天免刷）", systemImage: "checkmark.seal.fill")
                             }
+                            Button {
+                                coordinator.setCardMastery(cardId: id, level: .familiar)
+                            } label: {
+                                Label("已记住（7 天免刷）", systemImage: "checkmark.circle")
+                            }
+                            Divider()
+                            Button {
+                                coordinator.setCardMastery(cardId: id, level: .learning)
+                            } label: {
+                                Label("放回待复习", systemImage: "arrow.uturn.backward")
+                            }
+                        } label: {
+                            Text(level.labelZh)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(level == .mastered ? MonolithPalette.softMint : MonolithPalette.accent(for: colorScheme))
                         }
                     }
+                    if hasRawNote {
+                        Button(showRaw ? "图文" : "原文") {
+                            showRaw.toggle()
+                        }
+                    }
+                }
                 }
         }
     }
