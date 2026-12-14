@@ -438,17 +438,12 @@ struct ReviewTabView: View {
                                 )
                             }
                         } header: {
-                            HStack {
-                                Text(group.day)
-                                    .font(.caption.weight(.semibold).monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                                Spacer()
-                                Text("\(group.cards.count) 张")
-                                    .font(.caption2.monospacedDigit())
-                                    .foregroundStyle(.tertiary)
-                            }
-                            .padding(.horizontal, 4)
-                            .padding(.top, index == 0 ? 0 : 8)
+                            reviewedDayHeader(
+                                dayKey: group.day,
+                                count: group.cards.count,
+                                isFirst: index == 0,
+                                timeZone: tz
+                            )
                         }
                     }
                 }
@@ -457,6 +452,68 @@ struct ReviewTabView: View {
                 .padding(.bottom, 28)
             }
         }
+    }
+
+    private func reviewedDayHeader(
+        dayKey: String,
+        count: Int,
+        isFirst: Bool,
+        timeZone: TimeZone
+    ) -> some View {
+        let todayKey = UtcTimestamp.localCalendarDateString(Date(), timeZone: timeZone)
+        let isToday = (dayKey == todayKey)
+        let label = formatReviewedDayLabel(dayKey: dayKey, todayKey: todayKey, timeZone: timeZone)
+        let accent = MonolithPalette.accent(for: colorScheme)
+
+        return HStack(spacing: 10) {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(isToday ? accent : Color.primary.opacity(0.24))
+                    .frame(width: 6, height: 6)
+                Text(label)
+                    .font(.caption.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(isToday ? .primary : .secondary)
+            }
+
+            Rectangle()
+                .fill(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.08))
+                .frame(height: 0.75)
+
+            Text("\(count) 张")
+                .font(.caption2.weight(.medium).monospacedDigit())
+                .foregroundStyle(.tertiary)
+        }
+        .padding(.horizontal, 4)
+        .padding(.top, isFirst ? 4 : 18)
+        .padding(.bottom, 2)
+    }
+
+    private func formatReviewedDayLabel(dayKey: String, todayKey: String, timeZone: TimeZone) -> String {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = timeZone
+        let parts = dayKey.split(separator: "-")
+        guard parts.count == 3,
+              let y = Int(parts[0]),
+              let m = Int(parts[1]),
+              let d = Int(parts[2]),
+              let date = cal.date(from: DateComponents(year: y, month: m, day: d, hour: 12)) else {
+            return dayKey
+        }
+        if dayKey == todayKey {
+            return "今天 · \(m)月\(d)日"
+        }
+        if let yesterday = cal.date(byAdding: .day, value: -1, to: Date()),
+           UtcTimestamp.localCalendarDateString(yesterday, timeZone: timeZone) == dayKey {
+            return "昨天 · \(m)月\(d)日"
+        }
+        let weekdaySymbols = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"]
+        let wd = cal.component(.weekday, from: date)
+        let wdStr = weekdaySymbols[max(0, min(6, wd - 1))]
+        let currentYear = cal.component(.year, from: Date())
+        if y == currentYear {
+            return "\(m)月\(d)日 · \(wdStr)"
+        }
+        return "\(y)年\(m)月\(d)日 · \(wdStr)"
     }
 
     private func reviewedDayKey(
@@ -624,9 +681,7 @@ private struct ReviewQaFloatingButton: View {
             HStack {
                 Spacer(minLength: 0)
                 Button(action: action) {
-                    Image(systemName: "questionmark")
-                        .font(.system(size: 20, weight: .semibold))
-                        .foregroundStyle(MonolithPalette.accent(for: colorScheme))
+                    SumiCharacterView(mood: .badge, size: 34)
                         .frame(width: diameter, height: diameter)
                         .contentShape(Circle())
                 }
@@ -814,9 +869,12 @@ private struct ReviewCardQaSheet: View {
     private let fallbackQuestions: [String]
 
     @State private var suggestedQuestions: [String] = []
+    @State private var promptsRevealed = false
     @State private var draft = ""
     @State private var isLoading = false
-    @State private var streamingContent = ""
+    @State private var streamPacer = QaStreamPacer()
+    @State private var isPinnedToBottom = true
+    @State private var pendingStreamError: String?
     @State private var streamingMessageId: UUID?
     @State private var activeRequestId: UUID?
     @State private var errorMessage: String?
@@ -843,58 +901,111 @@ private struct ReviewCardQaSheet: View {
         NavigationStack {
             VStack(spacing: 0) {
                 ScrollViewReader { proxy in
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 20) {
-                            cardContextBanner(accent: accent)
+                    ZStack(alignment: .bottom) {
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 20) {
+                                cardContextBanner(accent: accent)
 
-                            if messages.isEmpty && !isLoading {
-                                VStack(spacing: 16) {
-                                    SumiCharacterView(mood: .resting, size: 58)
-                                        .padding(.top, 10)
+                                if messages.isEmpty && !isLoading {
+                                    VStack(spacing: 16) {
+                                        SumiCharacterView(mood: .resting, size: 72)
+                                            .padding(.top, 8)
 
-                                    if !suggestedQuestions.isEmpty {
-                                        quickPromptsSection(accent: accent)
-                                            .transition(.opacity)
+                                        if !suggestedQuestions.isEmpty {
+                                            quickPromptsSection(accent: accent)
+                                                .transition(.opacity)
+                                        }
+                                    }
+                                    .frame(maxWidth: .infinity)
+                                } else {
+                                    ForEach(messages) { msg in
+                                        messageRow(msg, accent: accent)
+                                            .id(msg.id)
                                     }
                                 }
-                                .frame(maxWidth: .infinity)
-                            } else {
-                                ForEach(messages) { msg in
-                                    messageRow(msg, accent: accent)
-                                        .id(msg.id)
+
+                                if isLoading {
+                                    streamingRow(accent: accent)
+                                        .id(streamingMessageId ?? UUID())
                                 }
-                            }
 
-                            if isLoading {
-                                streamingRow(accent: accent)
-                                    .id(streamingMessageId ?? UUID())
-                            }
+                                if let errorMessage {
+                                    errorBanner(errorMessage, accent: accent)
+                                        .id("qa-error")
+                                }
 
-                            if let errorMessage {
-                                errorBanner(errorMessage, accent: accent)
-                                    .id("qa-error")
+                                Color.clear
+                                    .frame(height: 1)
+                                    .id("qa-bottom")
                             }
-
-                            Color.clear
-                                .frame(height: 1)
-                                .id("qa-bottom")
+                            .padding(.horizontal, 18)
+                            .padding(.top, 10)
+                            .padding(.bottom, 24)
                         }
-                        .padding(.horizontal, 18)
-                        .padding(.top, 10)
-                        .padding(.bottom, 24)
+                        .scrollDismissesKeyboard(.interactively)
+                        .modifier(QaScrollBottomObserver { nearBottom in
+                            if isPinnedToBottom != nearBottom {
+                                isPinnedToBottom = nearBottom
+                            }
+                        })
+                        .background {
+                            TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !streamPacer.needsFrameLoop)) { tick in
+                                Color.clear
+                                    .frame(width: 0, height: 0)
+                                    .onChange(of: tick.date) { _, _ in
+                                        let settled = streamPacer.tick(
+                                            now: ProcessInfo.processInfo.systemUptime,
+                                            reduceMotion: reduceMotion
+                                        )
+                                        if settled {
+                                            commitSettledStream()
+                                        }
+                                    }
+                            }
+                        }
+
+                        if !isPinnedToBottom && (!messages.isEmpty || isLoading) {
+                            Button {
+                                isPinnedToBottom = true
+                                withAnimation(reduceMotion ? .none : .easeOut(duration: 0.24)) {
+                                    proxy.scrollTo("qa-bottom", anchor: .bottom)
+                                }
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "arrow.down")
+                                        .font(.system(size: 11, weight: .semibold))
+                                    Text("回到底部")
+                                        .font(.caption.weight(.medium))
+                                }
+                                .foregroundStyle(.primary)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .monolithGlassCapsule(interactive: true)
+                            }
+                            .buttonStyle(MonolithPressButtonStyle())
+                            .padding(.bottom, 10)
+                            .transition(.opacity.combined(with: .move(edge: .bottom)))
+                            .accessibilityLabel("滚动到底部查看最新回答")
+                        }
                     }
-                    .scrollDismissesKeyboard(.interactively)
+                    .animation(reduceMotion ? .none : .easeOut(duration: 0.18), value: isPinnedToBottom)
                     .onChange(of: messages.count) { _, _ in
+                        isPinnedToBottom = true
                         withAnimation(reduceMotion ? .none : .easeOut(duration: 0.22)) {
                             proxy.scrollTo("qa-bottom", anchor: .bottom)
                         }
                     }
                     .onChange(of: isLoading) { _, loading in
                         if loading {
+                            isPinnedToBottom = true
                             withAnimation(reduceMotion ? .none : .easeOut(duration: 0.22)) {
                                 proxy.scrollTo("qa-bottom", anchor: .bottom)
                             }
                         }
+                    }
+                    .onChange(of: streamPacer.revealedText.count) { _, _ in
+                        guard isLoading, isPinnedToBottom else { return }
+                        proxy.scrollTo("qa-bottom", anchor: .bottom)
                     }
                 }
 
@@ -942,6 +1053,7 @@ private struct ReviewCardQaSheet: View {
         .onDisappear {
             activeStreamTask?.cancel()
             activeStreamTask = nil
+            streamPacer.reset()
         }
     }
 
@@ -990,7 +1102,7 @@ private struct ReviewCardQaSheet: View {
             : Color(uiColor: .secondarySystemGroupedBackground)
 
         return VStack(alignment: .leading, spacing: 9) {
-            ForEach(Array(suggestedQuestions.enumerated()), id: \.offset) { _, prompt in
+            ForEach(Array(suggestedQuestions.enumerated()), id: \.offset) { idx, prompt in
                 Button {
                     send(question: prompt)
                 } label: {
@@ -1017,7 +1129,19 @@ private struct ReviewCardQaSheet: View {
                     )
                 }
                 .buttonStyle(MonolithPressButtonStyle())
+                .opacity(promptsRevealed || reduceMotion ? 1 : 0)
+                .offset(y: (promptsRevealed || reduceMotion) ? 0 : 4)
+                .animation(
+                    reduceMotion ? .none : .easeOut(duration: 0.32).delay(Double(idx) * 0.045),
+                    value: promptsRevealed
+                )
             }
+        }
+        .onAppear {
+            promptsRevealed = true
+        }
+        .onChange(of: suggestedQuestions) { _, _ in
+            promptsRevealed = true
         }
     }
 
@@ -1043,21 +1167,53 @@ private struct ReviewCardQaSheet: View {
     }
 
     private func streamingRow(accent: Color) -> some View {
-        Group {
-            if streamingContent.isEmpty {
-                QaThinkingDot(accent: accent, reduceMotion: reduceMotion)
-                    .padding(.vertical, 6)
+        ZStack(alignment: .topLeading) {
+            if streamPacer.revealedText.isEmpty {
+                if streamPacer.shouldShowThinking {
+                    QaThinkingIndicator(reduceMotion: reduceMotion)
+                        .padding(.vertical, 6)
+                        .transition(
+                            reduceMotion
+                                ? .opacity
+                                : .opacity.combined(with: .scale(scale: 0.9, anchor: .leading))
+                        )
+                }
             } else {
-                assistantBlock(content: streamingContent, messageId: nil, isStreaming: true, accent: accent)
+                assistantBlock(
+                    content: streamPacer.revealedText,
+                    messageId: nil,
+                    isStreaming: true,
+                    accent: accent,
+                    birthTimes: streamPacer.visibleBirthTimes,
+                    frameNow: streamPacer.currentTime
+                )
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .animation(
+            reduceMotion ? .none : .easeOut(duration: streamPacer.shouldShowThinking ? 0.28 : 0.20),
+            value: streamPacer.shouldShowThinking
+        )
+        .animation(
+            reduceMotion ? .none : .easeOut(duration: 0.20),
+            value: streamPacer.revealedText.isEmpty
+        )
     }
 
-    private func assistantBlock(content: String, messageId: UUID?, isStreaming: Bool, accent: Color) -> some View {
+    private func assistantBlock(
+        content: String,
+        messageId: UUID?,
+        isStreaming: Bool,
+        accent: Color,
+        birthTimes: [TimeInterval] = [],
+        frameNow: TimeInterval = 0
+    ) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             QaMarkdownView(
                 markdown: content,
                 isStreaming: isStreaming,
+                birthTimes: birthTimes,
+                frameNow: frameNow,
                 svgZoomNamespace: svgZoomNamespace,
                 reduceMotion: reduceMotion,
                 onTapSvg: { sourceId, title, svg, ratio in
@@ -1094,6 +1250,7 @@ private struct ReviewCardQaSheet: View {
                     .accessibilityLabel("复制回答")
                 }
                 .padding(.top, -8)
+                .transition(.opacity)
             }
         }
     }
@@ -1188,7 +1345,7 @@ private struct ReviewCardQaSheet: View {
     }
 
     private func stopStreaming() {
-        // Only cancel the active task; finalizeStream is the single commit/cleanup path.
+        // Cancel the active network task and immediately finalize what is already visible.
         activeStreamTask?.cancel()
     }
 
@@ -1199,11 +1356,13 @@ private struct ReviewCardQaSheet: View {
         messages.append(.init(role: "user", content: cleaned))
         draft = ""
         errorMessage = nil
-        streamingContent = ""
+        pendingStreamError = nil
+        isPinnedToBottom = true
         let requestId = UUID()
         let assistantMessageId = UUID()
         activeRequestId = requestId
         streamingMessageId = assistantMessageId
+        streamPacer.begin(token: requestId)
         isLoading = true
 
         let cardId = card.id
@@ -1214,8 +1373,6 @@ private struct ReviewCardQaSheet: View {
 
         activeStreamTask?.cancel()
         activeStreamTask = Task {
-            var accumulated = ""
-            var lastFlush = ContinuousClock.now
             do {
                 try await coordinator.streamAskReviewCard(
                     cardId: cardId,
@@ -1227,63 +1384,90 @@ private struct ReviewCardQaSheet: View {
                     history: priorHistory
                 ) { delta in
                     guard activeRequestId == requestId else { return }
-                    accumulated += delta
-                    let now = ContinuousClock.now
-                    // Throttle local UI updates (~15fps) and never touch parent @Binding during streaming.
-                    if streamingContent.isEmpty || (now - lastFlush) >= .milliseconds(65) {
-                        streamingContent = accumulated
-                        lastFlush = now
-                    }
+                    // Append into the frame-paced buffer; never trigger a SwiftUI render per chunk.
+                    streamPacer.append(delta, token: requestId)
                 }
                 await MainActor.run {
-                    finalizeStream(
-                        requestId: requestId,
-                        assistantMessageId: assistantMessageId,
-                        accumulated: accumulated,
-                        error: nil
-                    )
+                    guard activeRequestId == requestId else { return }
+                    if streamPacer.fullAccumulatedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        finalizeStream(
+                            requestId: requestId,
+                            assistantMessageId: assistantMessageId,
+                            content: "",
+                            error: nil
+                        )
+                    } else {
+                        // Let the pacer smoothly drain remaining backlog (~0.3s) and settle blur-in.
+                        streamPacer.markStreamEnded(token: requestId)
+                    }
                 }
             } catch is CancellationError {
                 await MainActor.run {
+                    let visible = streamPacer.revealedText.isEmpty
+                        ? streamPacer.fullAccumulatedText
+                        : streamPacer.revealedText
                     finalizeStream(
                         requestId: requestId,
                         assistantMessageId: assistantMessageId,
-                        accumulated: accumulated,
+                        content: visible,
                         error: nil
                     )
                 }
             } catch {
                 await MainActor.run {
-                    finalizeStream(
-                        requestId: requestId,
-                        assistantMessageId: assistantMessageId,
-                        accumulated: accumulated,
-                        error: error.localizedDescription
-                    )
+                    guard activeRequestId == requestId else { return }
+                    if streamPacer.fullAccumulatedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        finalizeStream(
+                            requestId: requestId,
+                            assistantMessageId: assistantMessageId,
+                            content: "",
+                            error: error.localizedDescription
+                        )
+                    } else {
+                        pendingStreamError = error.localizedDescription
+                        streamPacer.markStreamEnded(token: requestId)
+                    }
                 }
             }
         }
     }
 
     @MainActor
+    private func commitSettledStream() {
+        guard let requestId = activeRequestId,
+              let assistantMessageId = streamingMessageId else { return }
+        let finalText = streamPacer.fullAccumulatedText
+        let err = pendingStreamError
+        pendingStreamError = nil
+        finalizeStream(
+            requestId: requestId,
+            assistantMessageId: assistantMessageId,
+            content: finalText,
+            error: err
+        )
+    }
+
+    @MainActor
     private func finalizeStream(
         requestId: UUID,
         assistantMessageId: UUID,
-        accumulated: String,
+        content: String,
         error: String?
     ) {
         guard activeRequestId == requestId else { return }
-        let trimmed = accumulated.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty {
-            messages.append(.init(id: assistantMessageId, role: "assistant", content: accumulated))
-        }
-        streamingContent = ""
-        streamingMessageId = nil
-        activeRequestId = nil
-        isLoading = false
-        activeStreamTask = nil
-        if let error {
-            errorMessage = error
+        let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        withAnimation(reduceMotion ? .none : .easeOut(duration: 0.22)) {
+            if !trimmed.isEmpty {
+                messages.append(.init(id: assistantMessageId, role: "assistant", content: content))
+            }
+            streamPacer.reset()
+            streamingMessageId = nil
+            activeRequestId = nil
+            isLoading = false
+            activeStreamTask = nil
+            if let error {
+                errorMessage = error
+            }
         }
     }
 
@@ -1302,24 +1486,6 @@ private struct QaExpandedSvgItem: Identifiable {
     let sanitizedSvg: String
     let aspectRatio: CGFloat
     var id: String { sourceId }
-}
-
-private struct QaThinkingDot: View {
-    let accent: Color
-    let reduceMotion: Bool
-
-    var body: some View {
-        HStack(spacing: 8) {
-            SumiCharacterView(mood: .thinking, size: 30)
-            if reduceMotion {
-                Text("思考中…")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("正在生成回答")
-    }
 }
 
 private struct QaSvgFullscreenSheet: View {
@@ -1402,6 +1568,8 @@ private struct QaMarkdownView: View {
     @Environment(\.displayScale) private var displayScale
     let markdown: String
     var isStreaming = false
+    var birthTimes: [TimeInterval] = []
+    var frameNow: TimeInterval = 0
     let svgZoomNamespace: Namespace.ID
     let reduceMotion: Bool
     var onTapSvg: ((String, String?, String, CGFloat) -> Void)? = nil
@@ -1429,16 +1597,41 @@ private struct QaMarkdownView: View {
 
     var body: some View {
         let blocks = parseBlocks()
+        let blockOffsets = Self.computeBlockOffsets(for: blocks)
         VStack(alignment: .leading, spacing: 12) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
-                blockView(block)
+            ForEach(Array(blocks.enumerated()), id: \.offset) { idx, block in
+                blockView(block, blockOffset: blockOffsets[idx])
             }
         }
         .textSelection(.enabled)
     }
 
+    private static func computeBlockOffsets(for blocks: [Block]) -> [Int] {
+        var offsets: [Int] = []
+        offsets.reserveCapacity(blocks.count)
+        var running = 0
+        for block in blocks {
+            offsets.append(running)
+            switch block {
+            case let .heading(_, text), let .paragraph(text), let .bullet(text),
+                 let .ordered(_, text), let .callout(_, text), let .formula(text),
+                 let .diagram(_, text), let .code(_, text):
+                running += QaStreamingMarkdownSanitizer.visibleCharCount(of: text) + 1
+            case let .table(headers, rows):
+                let headerChars = headers.reduce(0) { $0 + QaStreamingMarkdownSanitizer.visibleCharCount(of: $1) }
+                let rowChars = rows.reduce(0) { sum, row in
+                    sum + row.reduce(0) { $0 + QaStreamingMarkdownSanitizer.visibleCharCount(of: $1) }
+                }
+                running += headerChars + rowChars + 1
+            case .svg, .svgPlaceholder, .rule:
+                break
+            }
+        }
+        return offsets
+    }
+
     @ViewBuilder
-    private func blockView(_ block: Block) -> some View {
+    private func blockView(_ block: Block, blockOffset: Int) -> some View {
         let accent = MonolithPalette.accent(for: colorScheme)
 
         switch block {
@@ -1446,6 +1639,7 @@ private struct QaMarkdownView: View {
             inlineText(text)
                 .font(level <= 2 ? .headline.weight(.bold) : .subheadline.weight(.semibold))
                 .foregroundStyle(.primary)
+                .modifier(streamingTextModifier(offset: blockOffset))
                 .padding(.top, level <= 2 ? 6 : 3)
 
         case let .paragraph(text):
@@ -1453,6 +1647,7 @@ private struct QaMarkdownView: View {
                 .font(.system(size: 15))
                 .lineSpacing(5.5)
                 .foregroundStyle(.primary)
+                .modifier(streamingTextModifier(offset: blockOffset))
 
         case let .bullet(text):
             HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -1463,6 +1658,7 @@ private struct QaMarkdownView: View {
                     .font(.system(size: 15))
                     .lineSpacing(5.5)
                     .foregroundStyle(.primary)
+                    .modifier(streamingTextModifier(offset: blockOffset))
             }
 
         case let .ordered(number, text):
@@ -1474,10 +1670,11 @@ private struct QaMarkdownView: View {
                     .font(.system(size: 15))
                     .lineSpacing(5.5)
                     .foregroundStyle(.primary)
+                    .modifier(streamingTextModifier(offset: blockOffset))
             }
 
         case let .callout(kind, text):
-            calloutView(kind: kind, text: text, accent: accent)
+            calloutView(kind: kind, text: text, accent: accent, blockOffset: blockOffset)
 
         case let .svg(title, sanitizedSvg, aspectRatio):
             svgIllustrationCard(title: title, sanitizedSvg: sanitizedSvg, aspectRatio: aspectRatio)
@@ -1486,20 +1683,30 @@ private struct QaMarkdownView: View {
             svgLoadingPlaceholder(accent: accent)
 
         case let .formula(expr):
-            formulaCard(expr)
+            formulaCard(expr, blockOffset: blockOffset)
 
         case let .diagram(title, content):
-            diagramCard(title: title, content: content, accent: accent)
+            diagramCard(title: title, content: content, accent: accent, blockOffset: blockOffset)
 
         case let .code(language, content):
-            codeCard(language: language, content: content)
+            codeCard(language: language, content: content, blockOffset: blockOffset)
 
         case let .table(headers, rows):
-            tableCard(headers: headers, rows: rows, accent: accent)
+            tableCard(headers: headers, rows: rows, accent: accent, blockOffset: blockOffset)
 
         case .rule:
             Divider().opacity(0.32).padding(.vertical, 2)
         }
+    }
+
+    private func streamingTextModifier(offset: Int) -> QaStreamingTextModifier {
+        QaStreamingTextModifier(
+            isStreaming: isStreaming,
+            blockStartOffset: offset,
+            birthTimes: birthTimes,
+            now: frameNow,
+            reduceMotion: reduceMotion
+        )
     }
 
     private func svgIllustrationCard(title: String?, sanitizedSvg: String, aspectRatio: CGFloat) -> some View {
@@ -1545,7 +1752,7 @@ private struct QaMarkdownView: View {
         .modifier(SvgCardZoomSource(sourceId: sourceId, namespace: svgZoomNamespace, reduceMotion: reduceMotion))
     }
 
-    private func formulaCard(_ expr: String) -> some View {
+    private func formulaCard(_ expr: String, blockOffset: Int) -> some View {
         let surface = colorScheme == .dark
             ? MonolithPalette.graphiteCard
             : Color(uiColor: .secondarySystemGroupedBackground)
@@ -1554,6 +1761,7 @@ private struct QaMarkdownView: View {
             Text(expr)
                 .font(.system(.callout, design: .monospaced))
                 .foregroundStyle(.primary)
+                .modifier(streamingTextModifier(offset: blockOffset))
                 .fixedSize(horizontal: true, vertical: false)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 11)
@@ -1589,7 +1797,7 @@ private struct QaMarkdownView: View {
             )
     }
 
-    private func calloutView(kind: CalloutKind, text: String, accent: Color) -> some View {
+    private func calloutView(kind: CalloutKind, text: String, accent: Color, blockOffset: Int) -> some View {
         let tint: Color = switch kind {
         case .summary: accent
         case .trap: MonolithPalette.warmAmber
@@ -1610,6 +1818,7 @@ private struct QaMarkdownView: View {
                 .font(.subheadline)
                 .lineSpacing(5)
                 .foregroundStyle(kind == .normal ? .secondary : .primary)
+                .modifier(streamingTextModifier(offset: blockOffset))
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.horizontal, 12)
@@ -1620,7 +1829,7 @@ private struct QaMarkdownView: View {
         )
     }
 
-    private func diagramCard(title: String, content: String, accent: Color) -> some View {
+    private func diagramCard(title: String, content: String, accent: Color, blockOffset: Int) -> some View {
         let innerSurface = colorScheme == .dark
             ? MonolithPalette.graphiteCanvas
             : Color(uiColor: .systemBackground)
@@ -1641,6 +1850,7 @@ private struct QaMarkdownView: View {
                     .font(.system(size: 12, weight: .medium, design: .monospaced))
                     .lineSpacing(4)
                     .foregroundStyle(.primary)
+                    .modifier(streamingTextModifier(offset: blockOffset))
                     .fixedSize(horizontal: true, vertical: false)
             }
         }
@@ -1656,7 +1866,7 @@ private struct QaMarkdownView: View {
         )
     }
 
-    private func codeCard(language: String?, content: String) -> some View {
+    private func codeCard(language: String?, content: String, blockOffset: Int) -> some View {
         let innerSurface = colorScheme == .dark
             ? MonolithPalette.graphiteCanvas
             : Color(uiColor: .systemBackground)
@@ -1672,6 +1882,7 @@ private struct QaMarkdownView: View {
                     .font(.system(.caption, design: .monospaced))
                     .lineSpacing(3)
                     .foregroundStyle(.primary)
+                    .modifier(streamingTextModifier(offset: blockOffset))
                     .fixedSize(horizontal: true, vertical: false)
             }
         }
@@ -1687,7 +1898,7 @@ private struct QaMarkdownView: View {
         )
     }
 
-    private func tableCard(headers: [String], rows: [[String]], accent: Color) -> some View {
+    private func tableCard(headers: [String], rows: [[String]], accent: Color, blockOffset: Int) -> some View {
         let innerSurface = colorScheme == .dark
             ? MonolithPalette.graphiteCanvas
             : Color(uiColor: .systemBackground)
@@ -1700,6 +1911,7 @@ private struct QaMarkdownView: View {
                         inlineText(col < headers.count ? headers[col] : "")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.primary)
+                            .modifier(streamingTextModifier(offset: blockOffset))
                             .padding(.horizontal, 10)
                             .padding(.vertical, 8)
                             .frame(minWidth: 72, alignment: .leading)
@@ -1715,6 +1927,7 @@ private struct QaMarkdownView: View {
                                 .font(.caption.monospacedDigit())
                                 .lineSpacing(3)
                                 .foregroundStyle(col == 0 ? .primary : .secondary)
+                                .modifier(streamingTextModifier(offset: blockOffset))
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 8)
                                 .frame(minWidth: 72, alignment: .leading)
@@ -1737,14 +1950,15 @@ private struct QaMarkdownView: View {
     }
 
     private func inlineText(_ raw: String) -> Text {
+        let stabilized = QaStreamingMarkdownSanitizer.stabilizeInline(raw, isStreaming: isStreaming)
         let options = AttributedString.MarkdownParsingOptions(
             interpretedSyntax: .inlineOnlyPreservingWhitespace,
             failurePolicy: .returnPartiallyParsedIfPossible
         )
-        if let attr = try? AttributedString(markdown: raw, options: options) {
+        if let attr = try? AttributedString(markdown: stabilized, options: options) {
             return Text(attr)
         }
-        return Text(raw)
+        return Text(stabilized)
     }
 
     private static func splitTableRow(_ line: String) -> [String] {
@@ -1887,6 +2101,15 @@ private struct QaMarkdownView: View {
                 continue
             }
 
+            // While streaming, hold back a trailing partial table header line until its separator row arrives.
+            if isStreaming,
+               trimmed.hasPrefix("|"),
+               idx == lines.count - 1 {
+                flushParagraph()
+                idx += 1
+                continue
+            }
+
             if trimmed.isEmpty {
                 flushParagraph()
                 idx += 1
@@ -1923,8 +2146,13 @@ private struct QaMarkdownView: View {
             paragraphLines.append(line)
             idx += 1
         }
-        if inCode && (!codeLines.isEmpty || (isStreaming && codeLang?.lowercased() == "svg")) {
-            emitCodeBlock(closed: false)
+        if inCode {
+            let hasCompleteFirstLine = codeLines.count >= 2 || (codeLines.count == 1 && markdown.hasSuffix("\n"))
+            if !isStreaming && !codeLines.isEmpty {
+                emitCodeBlock(closed: false)
+            } else if isStreaming && (codeLang?.lowercased() == "svg" || hasCompleteFirstLine) {
+                emitCodeBlock(closed: false)
+            }
         }
         flushQuote()
         flushParagraph()

@@ -280,14 +280,17 @@ public struct SyncRequestDTO: Codable, Equatable, Sendable {
     public var tasks: [SyncTaskUploadDTO]
     public var sessions: [SyncSessionUploadDTO]
     public var reviewCards: [ReviewCardDTO]
+    public var autoGenerateCards: Bool?
 
     public init(lastSyncSeq: Int64, reviewCardsAfterSeq: Int64 = 0,
-                tasks: [SyncTaskUploadDTO], sessions: [SyncSessionUploadDTO], reviewCards: [ReviewCardDTO] = []) {
+                tasks: [SyncTaskUploadDTO], sessions: [SyncSessionUploadDTO],
+                reviewCards: [ReviewCardDTO] = [], autoGenerateCards: Bool? = nil) {
         self.lastSyncSeq = lastSyncSeq
         self.reviewCardsAfterSeq = reviewCardsAfterSeq
         self.tasks = tasks
         self.sessions = sessions
         self.reviewCards = reviewCards
+        self.autoGenerateCards = autoGenerateCards
     }
 }
 

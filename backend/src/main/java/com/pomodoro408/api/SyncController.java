@@ -57,7 +57,16 @@ public class SyncController {
             }
             reviewCardsAfterSeq = cardSeqNode.asLong();
         }
-        return syncService.sync(new SyncRequest(lastSyncSeq, tasks, sessions, reviewCardsAfterSeq, reviewCards));
+        boolean autoGenerateCards = true;
+        JsonNode autoGenNode = body.get("autoGenerateCards");
+        if (autoGenNode != null && !autoGenNode.isNull()) {
+            if (!autoGenNode.isBoolean()) {
+                throw ApiException.validation("autoGenerateCards must be a boolean");
+            }
+            autoGenerateCards = autoGenNode.asBoolean();
+        }
+        return syncService.sync(
+                new SyncRequest(lastSyncSeq, tasks, sessions, reviewCardsAfterSeq, reviewCards, autoGenerateCards));
     }
 
     private <T> List<T> parseItems(JsonNode arrayNode, String entityType, Class<T> itemType) {

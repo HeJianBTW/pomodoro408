@@ -108,7 +108,12 @@ public actor SyncEngine {
         self.store = store
     }
 
-    public func syncNow(baseURL: URL, token: String, expectedStoreGeneration: Int? = nil) async throws -> SyncOutcome {
+    public func syncNow(
+        baseURL: URL,
+        token: String,
+        expectedStoreGeneration: Int? = nil,
+        autoGenerateCards: Bool? = nil
+    ) async throws -> SyncOutcome {
         guard !inFlight else {
             return .alreadyInFlight
         }
@@ -131,7 +136,8 @@ public actor SyncEngine {
             reviewCardsAfterSeq: snapshot.reviewCardsAfterSeq,
             tasks: snapshot.pendingTasks.map { SyncTaskUploadDTO(from: $0.dto) },
             sessions: snapshot.pendingSessions.map { SyncSessionUploadDTO(from: $0.dto) },
-            reviewCards: snapshot.pendingReviewCards.map(\.dto)
+            reviewCards: snapshot.pendingReviewCards.map(\.dto),
+            autoGenerateCards: autoGenerateCards
         )
 
         do {

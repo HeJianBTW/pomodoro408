@@ -141,7 +141,7 @@ struct SumiTimerCompanion: View {
         star.fill(Self.spark, with: .color(blue.opacity(1 - tucked)))
     }
 
-    private static let silhouette = Path { p in
+    static let silhouette = Path { p in
         p.move(to: .init(x: 164, y: 717))
         p.addCurve(to: .init(x: 181, y: 484), control1: .init(x: 145, y: 647), control2: .init(x: 153, y: 561))
         p.addCurve(to: .init(x: 464, y: 226), control1: .init(x: 235, y: 328), control2: .init(x: 317, y: 226))
@@ -164,7 +164,7 @@ struct SumiTimerCompanion: View {
         p.closeSubpath()
     }
 
-    private static let leftFoot = Path { p in
+    static let leftFoot = Path { p in
         p.move(to: .init(x: 276, y: 884))
         p.addCurve(to: .init(x: 269, y: 763), control1: .init(x: 230, y: 841), control2: .init(x: 231, y: 779))
         p.addCurve(to: .init(x: 373, y: 839), control1: .init(x: 313, y: 743), control2: .init(x: 362, y: 783))
@@ -173,7 +173,7 @@ struct SumiTimerCompanion: View {
         p.closeSubpath()
     }
 
-    private static let rightFoot = Path { p in
+    static let rightFoot = Path { p in
         p.move(to: .init(x: 646, y: 854))
         p.addCurve(to: .init(x: 729, y: 757), control1: .init(x: 652, y: 797), control2: .init(x: 688, y: 753))
         p.addCurve(to: .init(x: 755, y: 874), control1: .init(x: 782, y: 764), control2: .init(x: 786, y: 830))
@@ -182,14 +182,14 @@ struct SumiTimerCompanion: View {
         p.closeSubpath()
     }
 
-    private static let smile = Path { p in
+    static let smile = Path { p in
         p.move(to: .init(x: 362, y: 388))
         p.addCurve(to: .init(x: 467, y: 369), control1: .init(x: 366, y: 321), control2: .init(x: 443, y: 306))
         p.move(to: .init(x: 537, y: 355))
         p.addCurve(to: .init(x: 642, y: 334), control1: .init(x: 539, y: 289), control2: .init(x: 616, y: 275))
     }
 
-    private static let sleep = Path { p in
+    static let sleep = Path { p in
         p.move(to: .init(x: 360, y: 366))
         p.addQuadCurve(to: .init(x: 459, y: 366), control: .init(x: 407, y: 415))
         p.move(to: .init(x: 536, y: 366))
@@ -285,7 +285,7 @@ struct SumiTimerCompanion: View {
         p.closeSubpath()
     }
 
-    private static let spark = Path { p in
+    static let spark = Path { p in
         p.move(to: .init(x: 752, y: 92))
         p.addQuadCurve(to: .init(x: 848, y: 188), control: .init(x: 774, y: 165))
         p.addQuadCurve(to: .init(x: 752, y: 284), control: .init(x: 774, y: 211))

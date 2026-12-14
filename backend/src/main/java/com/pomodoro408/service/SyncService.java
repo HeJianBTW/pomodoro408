@@ -29,6 +29,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 @Service
 public class SyncService {
@@ -43,6 +45,7 @@ public class SyncService {
     private final StudySessionService sessionService;
     private final ReviewCardRepository reviewCardRepository;
     private final ReviewCardService reviewCardService;
+    private final AutoReviewCardService autoReviewCardService;
 
     public SyncService(
             StudyTaskRepository taskRepository,
@@ -51,7 +54,8 @@ public class SyncService {
             StudyTaskService taskService,
             StudySessionService sessionService,
             ReviewCardRepository reviewCardRepository,
-            ReviewCardService reviewCardService) {
+            ReviewCardService reviewCardService,
+            AutoReviewCardService autoReviewCardService) {
         this.taskRepository = taskRepository;
         this.sessionRepository = sessionRepository;
         this.syncSequenceRepository = syncSequenceRepository;
@@ -59,6 +63,7 @@ public class SyncService {
         this.sessionService = sessionService;
         this.reviewCardRepository = reviewCardRepository;
         this.reviewCardService = reviewCardService;
+        this.autoReviewCardService = autoReviewCardService;
     }
 
     @Transactional
@@ -101,6 +106,8 @@ public class SyncService {
 
         List<String> acceptedSessionIds = new ArrayList<>();
         Map<String, StudySessionDto> conflictSessions = new LinkedHashMap<>();
+        List<StudySessionDto> autoCardCandidates = new ArrayList<>();
+        boolean allowAutoGen = request.autoGenerateCards();
         for (int index = 0; index < validatedSessions.size(); index++) {
             Long appliedSeq = incomingSessions.get(index).syncSeq();
             if (appliedSeq != null && (appliedSeq < 0 || appliedSeq > lastSyncSeq)) {
@@ -108,7 +115,7 @@ public class SyncService {
                         "syncSeq must be between 0 and lastSyncSeq");
             }
             processSession(validatedSessions.get(index), acceptedSessionIds, conflictSessions,
-                    appliedSeq == null ? 0 : appliedSeq);
+                    appliedSeq == null ? 0 : appliedSeq, allowAutoGen, autoCardCandidates);
         }
 
         List<String> acceptedReviewCardIds = new ArrayList<>();
@@ -183,6 +190,24 @@ public class SyncService {
                 responseSessions.size(),
                 responseReviewCards.size());
 
+        if (!autoCardCandidates.isEmpty()) {
+            List<StudySessionDto> snapshot = List.copyOf(autoCardCandidates);
+            if (TransactionSynchronizationManager.isSynchronizationActive()) {
+                TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                    @Override
+                    public void afterCommit() {
+                        for (StudySessionDto candidate : snapshot) {
+                            autoReviewCardService.enqueueIfEligible(candidate);
+                        }
+                    }
+                });
+            } else {
+                for (StudySessionDto candidate : snapshot) {
+                    autoReviewCardService.enqueueIfEligible(candidate);
+                }
+            }
+        }
+
         return new SyncResponse(
                 latestSyncSeq,
                 serverTime,
@@ -229,7 +254,10 @@ public class SyncService {
     private void processSession(
             StudySessionDto incoming,
             List<String> acceptedSessionIds,
-            Map<String, StudySessionDto> conflictSessions, long appliedSessionSeq) {
+            Map<String, StudySessionDto> conflictSessions,
+            long appliedSessionSeq,
+            boolean allowAutoGen,
+            List<StudySessionDto> autoCardCandidates) {
         if (incoming.taskId() != null && !taskRepository.existsById(incoming.taskId())) {
             throw ApiException.syncItemError(
                     "session", incoming.id(), "Referenced taskId does not exist: " + incoming.taskId());
@@ -238,8 +266,12 @@ public class SyncService {
         Optional<StudySessionDto> existingOpt = sessionRepository.findById(incoming.id());
         if (existingOpt.isEmpty()) {
             long seq = syncSequenceRepository.nextSeq();
-            sessionRepository.insert(incoming.withSyncSeq(seq));
+            StudySessionDto inserted = incoming.withSyncSeq(seq);
+            sessionRepository.insert(inserted);
             acceptedSessionIds.add(incoming.id());
+            if (allowAutoGen && autoReviewCardService.isEligibleForAutoGenerate(inserted)) {
+                autoCardCandidates.add(inserted);
+            }
             return;
         }
 
@@ -255,8 +287,15 @@ public class SyncService {
         int cmp = incoming.updatedAt().compareTo(existing.updatedAt());
         if (cmp > 0) {
             long seq = syncSequenceRepository.nextSeq();
-            sessionRepository.update(mergeSession(incoming, existing, seq, appliedSessionSeq));
+            StudySessionDto merged = mergeSession(incoming, existing, seq, appliedSessionSeq);
+            sessionRepository.update(merged);
             acceptedSessionIds.add(incoming.id());
+            boolean hadNoNoteBefore = existing.note() == null || existing.note().trim().isEmpty();
+            if (allowAutoGen && hadNoNoteBefore
+                    && !sessionRepository.hasReviewCard(merged.id())
+                    && autoReviewCardService.isEligibleForAutoGenerate(merged)) {
+                autoCardCandidates.add(merged);
+            }
         } else {
             if (cmp == 0 && mergeSession(incoming, existing, existing.syncSeq(), appliedSessionSeq).equals(existing)) {
                 acceptedSessionIds.add(incoming.id());
@@ -510,9 +549,14 @@ public class SyncService {
     }
 
     public record SyncRequest(Long lastSyncSeq, List<SyncTaskItem> tasks, List<SyncSessionItem> sessions,
-            Long reviewCardsAfterSeq, List<SyncReviewCardItem> reviewCards) {
+            Long reviewCardsAfterSeq, List<SyncReviewCardItem> reviewCards, boolean autoGenerateCards) {
         public SyncRequest(Long lastSyncSeq, List<SyncTaskItem> tasks, List<SyncSessionItem> sessions) {
-            this(lastSyncSeq, tasks, sessions, null, List.of());
+            this(lastSyncSeq, tasks, sessions, null, List.of(), true);
+        }
+
+        public SyncRequest(Long lastSyncSeq, List<SyncTaskItem> tasks, List<SyncSessionItem> sessions,
+                Long reviewCardsAfterSeq, List<SyncReviewCardItem> reviewCards) {
+            this(lastSyncSeq, tasks, sessions, reviewCardsAfterSeq, reviewCards, true);
         }
     }
 

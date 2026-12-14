@@ -105,6 +105,17 @@ struct SettingsTabView: View {
                 }
 
                 Section {
+                    Toggle("总结后自动生成复习卡", isOn: Binding(
+                        get: { coordinator.autoGenerateReviewCards },
+                        set: { coordinator.autoGenerateReviewCards = $0 }
+                    ))
+                } header: {
+                    Text("AI 复习卡")
+                } footer: {
+                    Text("开启后，结束计时并填写总结时，云端会自动生成图文复习卡；未写总结则不触发。")
+                }
+
+                Section {
                     LabeledContent("自动上传", value: coordinator.isCloudConfigured ? "已开启" : "未配置")
                     LabeledContent("上次同步", value: formattedLastSyncTime)
                     if !pendingSessions.isEmpty {

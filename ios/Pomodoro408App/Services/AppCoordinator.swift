@@ -50,6 +50,7 @@ final class AppCoordinator {
     private(set) var hasStoredToken: Bool
     private var syncPendingResync = false
     private var lastCommittedServerURL: String
+    private var autoCardPullTask: Task<Void, Never>?
 
     let modelContext: ModelContext
     private let timerEngine = TimerEngine()
@@ -63,6 +64,13 @@ final class AppCoordinator {
     private static let lastTaskNameKey = "pomodoro408.lastTaskName"
     private static let customTasksKey = "pomodoro408.customTasks"
     private static let baseURLKey = "pomodoro408.serverBaseURL"
+    private static let autoGenerateCardsKey = "pomodoro408.autoGenerateReviewCards"
+
+    var autoGenerateReviewCards: Bool {
+        didSet {
+            UserDefaults.standard.set(autoGenerateReviewCards, forKey: Self.autoGenerateCardsKey)
+        }
+    }
 
     var serverBaseURLString: String {
         didSet {
@@ -93,6 +101,7 @@ final class AppCoordinator {
         let savedTasks = UserDefaults.standard.stringArray(forKey: Self.customTasksKey) ?? []
         let initialTasks = savedTasks.isEmpty ? CustomTaskResolver.defaultPresetTasks : savedTasks
         self.customTasks = initialTasks
+        self.autoGenerateReviewCards = (UserDefaults.standard.object(forKey: Self.autoGenerateCardsKey) as? Bool) ?? true
 
         let savedTaskName = UserDefaults.standard.string(forKey: Self.lastTaskNameKey)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -244,6 +253,32 @@ final class AppCoordinator {
         }
     }
 
+    @discardableResult
+    func renameCustomTask(_ oldName: String, to rawNewName: String) -> String? {
+        let trimmed = rawNewName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return "任务名称不能为空"
+        }
+        guard trimmed.unicodeScalars.count <= 64 else {
+            return "任务名称不能超过 64 字"
+        }
+        guard let index = customTasks.firstIndex(of: oldName) else {
+            return "任务不存在"
+        }
+        if trimmed == oldName {
+            return nil
+        }
+        if customTasks.contains(trimmed) {
+            return "已存在同名任务"
+        }
+        customTasks[index] = trimmed
+        persistCustomTasks()
+        if selectedTaskName == oldName {
+            selectTask(trimmed)
+        }
+        return nil
+    }
+
     private func persistCustomTasks() {
         UserDefaults.standard.set(customTasks, forKey: Self.customTasksKey)
     }
@@ -366,8 +401,14 @@ final class AppCoordinator {
             switch try timerEngine.finishEarly(current, note: cleanNote, endedAt: endedAt) {
             case .settled(let session):
                 try settleSessionAtomically(session)
-                lastStatusMessage = "已保存 \(MonolithDurationFormatter.compactChinese(seconds: session.actualSeconds))，正在自动同步"
+                let willAutoGenerate = (cleanNote != nil && autoGenerateReviewCards && isCloudConfigured)
+                lastStatusMessage = willAutoGenerate
+                    ? "已保存 \(MonolithDurationFormatter.compactChinese(seconds: session.actualSeconds))，正在生成复习卡"
+                    : "已保存 \(MonolithDurationFormatter.compactChinese(seconds: session.actualSeconds))，正在自动同步"
                 triggerAutoSync()
+                if willAutoGenerate {
+                    scheduleAutoCardRefreshPull()
+                }
                 return nil
             case .discardedTooShort:
                 try clearActiveTimer()
@@ -439,7 +480,12 @@ final class AppCoordinator {
 
             do {
                 let generation = syncStore.generation
-                let outcome = try await syncEngine.syncNow(baseURL: url, token: token, expectedStoreGeneration: generation)
+                let outcome = try await syncEngine.syncNow(
+                    baseURL: url,
+                    token: token,
+                    expectedStoreGeneration: generation,
+                    autoGenerateCards: autoGenerateReviewCards
+                )
                 if generation != syncStore.generation {
                     currentSilent = true
                     continue
@@ -498,6 +544,17 @@ final class AppCoordinator {
         guard isCloudConfigured else { return }
         Task {
             await syncNow(silent: true)
+        }
+    }
+
+    private func scheduleAutoCardRefreshPull() {
+        autoCardPullTask?.cancel()
+        autoCardPullTask = Task { [weak self] in
+            for delay in [12, 16] {
+                try? await Task.sleep(for: .seconds(delay))
+                guard !Task.isCancelled, let self, self.isCloudConfigured else { return }
+                await self.syncNow(silent: true)
+            }
         }
     }
 
