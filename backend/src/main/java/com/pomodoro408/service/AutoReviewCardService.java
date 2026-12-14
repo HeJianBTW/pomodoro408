@@ -45,7 +45,11 @@ public class AutoReviewCardService {
             html, body { max-width: 100%; overflow-x: hidden; -webkit-text-size-adjust: 100%; }
             img, svg { max-width: 100%; height: auto; display: block; }
             table { width: 100%; border-collapse: collapse; }
+            th, td { vertical-align: top; }
+            th:first-child, td:first-child { white-space: nowrap; }
+            .tag, [class*="badge"], [class*="chip"], [class*="pill"] { white-space: nowrap; }
             [data-table-scroll] { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+            [data-table-scroll] table { min-width: 460px; }
             .hero, [class*="hero"] { min-height: auto !important; height: auto !important; }
             button, a { min-height: 44px; }
             @media (max-width: 600px) {
@@ -90,15 +94,16 @@ public class AutoReviewCardService {
             4. 视觉风格遵循 Sumi Monolith（使用 :root CSS 变量，深浅色自动适配）：
                - 默认深色：--bg:#111214; --card:#1B1C20; --ink:#EDF1F6; --muted:#9AA3B0; --accent:#A8C9E8; --mint:#7AD9B3; --amber:#E8C59A; --line:rgba(255,255,255,0.08);
                - @media (prefers-color-scheme: light)：--bg:#F6F6F7; --card:#FFFFFF; --ink:#1A1D21; --muted:#5E6672; --accent:#4B7BA8; --mint:#2E8A6A; --amber:#B27836; --line:rgba(0,0,0,0.08);
-               - body：max-width: 100%; padding: 16px 18px 84px; line-height: 1.65; 使用系统无衬线字体；不要写 100vh。
-            5. 内联 SVG 4 条硬约束（确保手机不翻车）：
-               - 统一使用 viewBox="0 0 380 <高度>"（贴合手机逻辑宽度），文字统一 font-size="13"。
-               - 仅使用基础几何图元（<rect rx>、<circle>、<line>、简单折线 <path>），避免复杂贝塞尔曲线。
-               - SVG 内禁止写死黑白颜色，统一用 .fk-ink / .fk-card / .fk-accent / .fk-mint / .fk-amber / .sk-line / .sk-accent 类映射到 :root CSS 变量，实现深浅色自动换肤。
+               - 必须用 `<main>...</main>` 包裹全部正文内容（iOS 容器会强制清空 `body` padding，并由 `main` 提供左右留白与底部避让）；不要写 `100vh`。
+            5. 内联 SVG 画框硬约束（确保手机不翻车，图元自由发挥）：
+               - 每卡控制 1~2 张精炼 SVG；图标题写在 SVG 外的 HTML 中，SVG 内不画顶部大标题。
+               - 统一使用 viewBox="0 0 380 <高度>"，文字统一 font-size="13"；所有图元与文字必须落在 x∈[14, 366] 安全区内，靠右注释用 x="366" text-anchor="end"，严禁贴近右边界 380 裁切。
+               - 凡位于 <rect>/<circle> 内的 <text>，必须写 text-anchor="middle" dominant-baseline="central" 并填几何中心坐标，禁止手算偏移。
+               - 仅使用基础几何图元（<rect rx>、<circle>、<line>、简单折线 <path>），SVG 内禁止写死黑白颜色，统一用 .fk-ink / .fk-card / .fk-accent / .fk-mint / .fk-amber / .sk-line / .sk-accent 类映射到 :root CSS 变量。
                - 每个 <figure> 必须携带 data-visual-relation="表达的对比/因果/机制关系" 与 data-visual-source="对应用户总结的关键原句"，杜绝无意义装饰画。
             6. 防幻觉与内容质量：
                - 顶部放科目小徽章（如「计网 · 物理层」），紧跟精准 <h1> 核心标题（≤ 24 字）与一句导语。
-               - 用 2~3 个结构化视觉模块把总结讲透（表格包在 <div data-table-scroll> 内），末尾附高亮「记忆口诀 / 易错点」卡。
+               - 用 2~3 个结构化视觉模块把总结讲透（表格列数控制在 3 列以内优先，超过 3 列时包在 `<div data-table-scroll>` 内且首列保持 `white-space: nowrap` 避免竖排折行），末尾附高亮「记忆口诀 / 易错点」卡。
                - 原文未给出精确数值时，改为无刻度定性对比，严禁脑补未提及的参数或数字；若笔记有存疑处明确标出。
             """;
 
@@ -249,6 +254,7 @@ public class AutoReviewCardService {
             return null;
         }
         trimmed = injectMobileSafetyCss(trimmed);
+        trimmed = ensureMainWrapper(trimmed);
         if (trimmed.getBytes(StandardCharsets.UTF_8).length > DomainValidator.MAX_REVIEW_HTML_BYTES) {
             return null;
         }
@@ -269,6 +275,30 @@ public class AutoReviewCardService {
             return html.substring(0, bodyOpen) + "<head>\n" + MOBILE_SAFETY_CSS + "</head>\n" + html.substring(bodyOpen);
         }
         return MOBILE_SAFETY_CSS + "\n" + html;
+    }
+
+    static String ensureMainWrapper(String html) {
+        if (html == null) {
+            return null;
+        }
+        String lower = html.toLowerCase();
+        if (lower.contains("<main")) {
+            return html;
+        }
+        int bodyStart = lower.indexOf("<body");
+        if (bodyStart < 0) {
+            return html;
+        }
+        int bodyTagEnd = html.indexOf('>', bodyStart);
+        int bodyClose = lower.lastIndexOf("</body>");
+        if (bodyTagEnd < 0 || bodyClose <= bodyTagEnd) {
+            return html;
+        }
+        return html.substring(0, bodyTagEnd + 1)
+                + "\n<main>\n"
+                + html.substring(bodyTagEnd + 1, bodyClose)
+                + "\n</main>\n"
+                + html.substring(bodyClose);
     }
 
     static String extractTitle(String html, StudySessionDto session) {
