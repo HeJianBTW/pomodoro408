@@ -37,6 +37,7 @@ management:
         include: health
 
 app:
+  layout-url: ${APP_LAYOUT_URL:http://127.0.0.1:8090}
   api-token: ${APP_API_TOKEN:}
   deepseek:
     api-key: ${DEEPSEEK_API_KEY:}

@@ -8,7 +8,8 @@
 - `backend/`：Java 17 + Spring Boot 3.5.7 + Spring AI 1.1.0 原生 MCP Server + SQLite WAL + Flyway
 - `ios/Pomodoro408Core/`：纯 Foundation SwiftPM 核心库（计时器状态机、增量同步引擎、本地统计）
 - `ios/Shared/`、`ios/Pomodoro408App/`、`ios/Pomodoro408Widgets/`、`ios/project.yml`：SwiftUI + SwiftData + ActivityKit Live Activity 客户端
-- `deploy/`：Docker 多阶段构建与 Docker Compose 部署配置
+- `deploy/`：Docker 多阶段构建与 Docker Compose 部署配置，包含独立的 `card-layout` 排版检测服务。
+- 在 Compose 外运行自动制卡时，先在 `deploy/layout` 执行 `npm ci` 和 `CHROME_PATH=/path/to/chromium node server.js`。后端默认访问 `http://127.0.0.1:8090`，可用 `APP_LAYOUT_URL` 配置。检测不可用时不写入新卡。
 
 ## 本地测试
 

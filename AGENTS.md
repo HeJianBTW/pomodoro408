@@ -6,6 +6,7 @@
 - 全部代码与测试必须严格以这两份文档为准，不扩大 MVP 范围。
 
 ## 常用验证命令
+- 排版检测使用独立的 Node.js、Playwright Core 和 Chromium 容器。运行检测测试用 `cd deploy/layout && npm ci && CHROME_PATH="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" npm test`，Linux 使用实际 Chromium 路径。
 - 后端全量测试：`cd backend && mvn test`
 - iOS 核心库测试：`cd ios/Pomodoro408Core && swift test`
 - 生成 Xcode 工程（需本机安装 Xcode 与 xcodegen）：`cd ios && xcodegen generate`

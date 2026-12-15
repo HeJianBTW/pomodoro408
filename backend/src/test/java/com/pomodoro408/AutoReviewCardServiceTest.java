@@ -3,6 +3,8 @@ package com.pomodoro408;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -19,6 +21,7 @@ import com.pomodoro408.domain.UtcTime;
 import com.pomodoro408.repository.ReviewCardRepository;
 import com.pomodoro408.repository.StudySessionRepository;
 import com.pomodoro408.service.AutoReviewCardService;
+import com.pomodoro408.service.CardLayoutClient;
 import com.pomodoro408.service.DeepSeekClient;
 import com.pomodoro408.service.DeepSeekClient.ChatResult;
 import com.pomodoro408.service.SyncService;
@@ -56,6 +59,9 @@ class AutoReviewCardServiceTest {
 
     @MockitoBean
     private DeepSeekClient deepSeekClient;
+
+    @MockitoBean
+    private CardLayoutClient layout;
 
     private static final String REVIEW = """
             {"patches":[{"old":"核心要点","new":"校正后的要点"}],"quiz":[
@@ -108,6 +114,7 @@ class AutoReviewCardServiceTest {
         when(deepSeekClient.renderCard(anyList())).thenReturn(new ChatResult(generatedHtml, "deepseek-reasoner"));
 
         when(deepSeekClient.reviewCard(anyList())).thenReturn(new ChatResult(REVIEW, "test"));
+        when(layout.inspect(anyString(), eq(false))).thenReturn(List.of("320px 文字重叠"));
         Optional<ReviewCardDto> first = autoReviewCardService.generateNowIfEligible(notedSessionId);
         assertThat(first).isPresent();
         assertThat(first.get().title()).isEqualTo("TCP 拥塞控制：慢开始与拥塞避免");
@@ -121,8 +128,11 @@ class AutoReviewCardServiceTest {
         assertThat(first.get().reviewHtml().split("<details name=", -1)).hasSize(4);
         verify(deepSeekClient, times(1)).reviewCard(argThat(messages -> messages.size() == 2
                 && messages.get(1).content().startsWith(note + "\n\n候选 HTML：")
+                && messages.get(1).content().contains("320px 文字重叠")
                 && messages.get(1).content().contains("核心要点")
                 && !messages.get(1).content().contains(plan)));
+
+        verify(layout).inspect(eq(first.get().reviewHtml()), eq(true));
 
         // Second invocation is idempotent and does not invoke DeepSeek again
         Optional<ReviewCardDto> second = autoReviewCardService.generateNowIfEligible(notedSessionId);
@@ -200,6 +210,45 @@ class AutoReviewCardServiceTest {
         verify(deepSeekClient, times(2)).analyzeNote(anyList());
         verify(deepSeekClient, times(2)).renderCard(anyList());
         verify(deepSeekClient, times(4)).reviewCard(anyList());
+    }
+
+    @Test
+    void repeatsReviewWithFinalReportAndBlocksPersistentlyBrokenLayout() {
+        String id = UUID.randomUUID().toString();
+        Instant now = Instant.now();
+        syncService.sync(new SyncRequest(0L, List.of(), List.of(sessionItem(id, "检测",
+                UtcTime.format(now.minusSeconds(1800)), UtcTime.format(now))), 0L, List.of(), false));
+        when(deepSeekClient.analyzeNote(anyList())).thenReturn(new ChatResult("{\"目标\":1}", "test"));
+        when(deepSeekClient.renderCard(anyList())).thenReturn(new ChatResult(
+                "<html><body><h1>核心要点</h1></body></html>", "test"));
+        when(deepSeekClient.reviewCard(anyList())).thenReturn(new ChatResult(REVIEW, "test"));
+        when(layout.inspect(anyString(), eq(true))).thenReturn(List.of("暗色低对比度"));
+        assertThat(autoReviewCardService.generateNowIfEligible(id)).isEmpty();
+        verify(layout).inspect(anyString(), eq(false));
+        verify(layout, times(2)).inspect(anyString(), eq(true));
+        verify(deepSeekClient, times(2)).reviewCard(anyList());
+        verify(deepSeekClient).reviewCard(argThat(m -> m.get(1).content().contains("暗色低对比度")));
+        assertThat(reviewCardRepository.findBySource(id)).isEmpty();
+        assertThat(sessionRepository.findById(id).orElseThrow().reviewHtml()).isNull();
+    }
+
+    @Test
+    void savesOnlyTheCorrectedSecondReview() {
+        String id = UUID.randomUUID().toString();
+        Instant now = Instant.now();
+        syncService.sync(new SyncRequest(0L, List.of(), List.of(sessionItem(id, "修复测试",
+                UtcTime.format(now.minusSeconds(1800)), UtcTime.format(now))), 0L, List.of(), false));
+        when(deepSeekClient.analyzeNote(anyList())).thenReturn(new ChatResult("{\"目标\":1}", "test"));
+        when(deepSeekClient.renderCard(anyList())).thenReturn(new ChatResult(
+                "<html><body><h1>核心要点</h1></body></html>", "test"));
+        when(deepSeekClient.reviewCard(anyList())).thenReturn(new ChatResult(REVIEW, "test"),
+                new ChatResult(REVIEW.replace("校正后的要点", "二次修正"), "test"));
+        when(layout.inspect(anyString(), eq(true))).thenReturn(List.of("文字重叠")).thenReturn(List.of());
+        var card = autoReviewCardService.generateNowIfEligible(id).orElseThrow();
+        assertThat(card.reviewHtml()).contains("二次修正").doesNotContain("校正后的要点");
+        assertThat(sessionRepository.findById(id).orElseThrow().reviewHtml()).isEqualTo(card.reviewHtml());
+        verify(layout).inspect(card.reviewHtml(), true);
+        verify(deepSeekClient).renderCard(anyList());
     }
 
     private static SyncSessionItem sessionItem(String id, String note, String start, String end) {

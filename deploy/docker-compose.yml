@@ -5,6 +5,10 @@ services:
       dockerfile: deploy/Dockerfile
     container_name: pomodoro408-backend
     restart: unless-stopped
+    depends_on:
+      card-layout:
+        condition: service_healthy
+    networks: [default, layout]
     ports:
       - "127.0.0.1:8080:8080"
     environment:
@@ -13,7 +17,27 @@ services:
       DEEPSEEK_BASE_URL: ${DEEPSEEK_BASE_URL:-https://api.deepseek.com}
       DEEPSEEK_MODEL: ${DEEPSEEK_MODEL:-deepseek-chat}
       SPRING_DATASOURCE_URL: jdbc:sqlite:/data/pomodoro408.db
+      APP_LAYOUT_URL: http://card-layout:8090
       PORT: 8080
       TZ: Asia/Shanghai
     volumes:
       - ./data:/data
+  card-layout:
+    build: ./layout
+    restart: unless-stopped
+    init: true
+    networks: [layout]
+    read_only: true
+    tmpfs:
+      - /tmp:size=96m,mode=1777
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 384m
+    memswap_limit: 384m
+    cpus: 0.75
+    pids_limit: 128
+
+networks:
+  layout:
+    internal: true
