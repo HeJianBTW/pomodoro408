@@ -35,11 +35,40 @@ enum ReviewRestoreResult: Equatable {
     case failed
 }
 
+struct AuthUsageSummary: Codable, Equatable {
+    let todayCalls: Int
+    let monthCalls: Int
+    let totalCalls: Int
+    let dailyQuota: Int
+    let byFeature: [String: Int]
+}
+
+struct AuthUserProfile: Codable, Equatable {
+    let id: String
+    let email: String?
+    let displayName: String?
+    let role: String
+    let tier: String
+    let appleLinked: Bool
+    let usage: AuthUsageSummary
+}
+
+private struct AuthAPIResponse: Decodable {
+    let accessToken: String
+    let expiresAt: String
+    let claimedLegacyOwner: Bool
+    let user: AuthUserProfile
+}
+
 @MainActor
 @Observable
 final class AppCoordinator {
+    static let defaultCloudServerURL = "https://pomodoro.hjcloud.online"
+
     var selectedTab: AppTab = .timer
     var isSettingsPresented = false
+    var isAuthSheetPresented = false
+    var currentUser: AuthUserProfile?
     var selectedSubject: Subject408
     var selectedTaskName: String
     var customTasks: [String]
@@ -68,6 +97,7 @@ final class AppCoordinator {
     private static let customTasksKey = "pomodoro408.customTasks"
     private static let baseURLKey = "pomodoro408.serverBaseURL"
     private static let autoGenerateCardsKey = "pomodoro408.autoGenerateReviewCards"
+    private static let cachedUserProfileKey = "pomodoro408.cachedUserProfile"
 
     var autoGenerateReviewCards: Bool {
         didSet {
@@ -117,10 +147,16 @@ final class AppCoordinator {
             .flatMap(Subject408.init(rawValue:)) ?? CustomTaskResolver.inferSubject(for: resolvedTaskName)
         self.selectedSubject = savedSubject
 
-        let savedBaseURL = UserDefaults.standard.string(forKey: Self.baseURLKey) ?? ""
+        let rawSavedBaseURL = (UserDefaults.standard.string(forKey: Self.baseURLKey) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let savedBaseURL = rawSavedBaseURL.isEmpty ? Self.defaultCloudServerURL : rawSavedBaseURL
         self.serverBaseURLString = savedBaseURL
         self.lastCommittedServerURL = Self.normalizeServerURL(savedBaseURL)
         self.hasStoredToken = !KeychainTokenStore.loadToken().isEmpty
+        if let profileData = UserDefaults.standard.data(forKey: Self.cachedUserProfileKey),
+           let profile = try? JSONDecoder().decode(AuthUserProfile.self, from: profileData) {
+            self.currentUser = profile
+        }
 
         migrateLegacyReviewCards()
         loadAndReconcileActiveTimer()
@@ -1357,5 +1393,169 @@ final class AppCoordinator {
         }
         guard let jpeg = targetImage.jpegData(compressionQuality: 0.78) else { return nil }
         return "data:image/jpeg;base64,\(jpeg.base64EncodedString())"
+    }
+
+    // MARK: - Account Authentication & AI Usage
+
+    func signInWithApple(identityToken: String, displayName: String?) async -> String? {
+        struct Payload: Encodable {
+            let identityToken: String
+            let displayName: String?
+            let deviceName: String
+        }
+        return await performAuthRequest(
+            path: "/api/v1/auth/apple",
+            body: Payload(
+                identityToken: identityToken,
+                displayName: displayName,
+                deviceName: UIDevice.current.name
+            )
+        )
+    }
+
+    func registerWithEmail(email: String, password: String, displayName: String?) async -> String? {
+        struct Payload: Encodable {
+            let email: String
+            let password: String
+            let displayName: String?
+            let deviceName: String
+        }
+        return await performAuthRequest(
+            path: "/api/v1/auth/register",
+            body: Payload(
+                email: email,
+                password: password,
+                displayName: displayName,
+                deviceName: UIDevice.current.name
+            )
+        )
+    }
+
+    func signInWithEmail(email: String, password: String) async -> String? {
+        struct Payload: Encodable {
+            let email: String
+            let password: String
+            let deviceName: String
+        }
+        return await performAuthRequest(
+            path: "/api/v1/auth/login",
+            body: Payload(
+                email: email,
+                password: password,
+                deviceName: UIDevice.current.name
+            )
+        )
+    }
+
+    func refreshUserProfile() async {
+        let base = resolvedCloudBaseURL()
+        let token = KeychainTokenStore.loadToken().trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !base.isEmpty, !token.isEmpty,
+              let url = URL(string: "\(base)/api/v1/auth/me") else {
+            return
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.timeoutInterval = 15
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+
+        do {
+            let (data, response) = try await URLSession.shared.data(for: req)
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                return
+            }
+            let profile = try JSONDecoder().decode(AuthUserProfile.self, from: data)
+            persistUserProfile(profile)
+        } catch {
+            // Keep cached profile silently when offline
+        }
+    }
+
+    func signOut() async {
+        let base = resolvedCloudBaseURL()
+        let token = KeychainTokenStore.loadToken().trimmingCharacters(in: .whitespacesAndNewlines)
+        if !base.isEmpty, !token.isEmpty, let url = URL(string: "\(base)/api/v1/auth/logout") {
+            var req = URLRequest(url: url)
+            req.httpMethod = "POST"
+            req.timeoutInterval = 10
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            _ = try? await URLSession.shared.data(for: req)
+        }
+
+        _ = saveToken("")
+        persistUserProfile(nil)
+        clearLocalCloudCache()
+        autoSyncState = .idle
+        lastStatusMessage = "已退出登录"
+    }
+
+    private func performAuthRequest<T: Encodable>(path: String, body: T) async -> String? {
+        let base = resolvedCloudBaseURL()
+        guard let url = URL(string: "\(base)\(path)") else {
+            return "云端服务器地址无效"
+        }
+
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 25
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        do {
+            req.httpBody = try JSONEncoder().encode(body)
+            let (data, response) = try await URLSession.shared.data(for: req)
+            guard let http = response as? HTTPURLResponse else {
+                return "服务器响应异常"
+            }
+            guard (200..<300).contains(http.statusCode) else {
+                if let err = try? JSONDecoder().decode(CardQaErrorReply.self, from: data),
+                   let msg = err.message, !msg.isEmpty {
+                    return msg
+                }
+                return "登录失败（HTTP \(http.statusCode)）"
+            }
+            let reply = try JSONDecoder().decode(AuthAPIResponse.self, from: data)
+            let switchingAccount = currentUser != nil && currentUser?.id != reply.user.id
+            if switchingAccount {
+                clearLocalCloudCache()
+            }
+            guard saveToken(reply.accessToken) else {
+                return "无法保存登录凭据到 Keychain"
+            }
+            persistUserProfile(reply.user)
+            if serverBaseURLString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                serverBaseURLString = base
+            }
+            _ = syncStore.resetCursorForServerChange()
+            lastStatusMessage = reply.claimedLegacyOwner ? "欢迎回来，已自动关联全部历史记录" : "登录成功"
+            Task { await syncNow(silent: true) }
+            return nil
+        } catch {
+            return "网络错误：\(error.localizedDescription)"
+        }
+    }
+
+    private func resolvedCloudBaseURL() -> String {
+        let normalized = Self.normalizeServerURL(serverBaseURLString)
+        return normalized.isEmpty ? Self.defaultCloudServerURL : normalized
+    }
+
+    private func persistUserProfile(_ profile: AuthUserProfile?) {
+        currentUser = profile
+        if let profile, let data = try? JSONEncoder().encode(profile) {
+            UserDefaults.standard.set(data, forKey: Self.cachedUserProfileKey)
+        } else {
+            UserDefaults.standard.removeObject(forKey: Self.cachedUserProfileKey)
+        }
+    }
+
+    private func clearLocalCloudCache() {
+        do {
+            try modelContext.delete(model: LocalReviewCard.self)
+            try modelContext.delete(model: LocalStudySession.self)
+            try modelContext.delete(model: LocalStudyTask.self)
+            try modelContext.delete(model: LocalSyncMetadata.self)
+            try modelContext.save()
+        } catch {
+            Self.migrationLog.error("Failed to clear local cloud cache: \(error.localizedDescription)")
+        }
     }
 }

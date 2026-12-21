@@ -3,6 +3,8 @@ package com.pomodoro408.config;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.pomodoro408.api.ErrorCode;
 import com.pomodoro408.api.ErrorResponse;
+import com.pomodoro408.security.UserContext;
+import com.pomodoro408.service.AuthService;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -11,6 +13,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.Map;
+import java.util.Optional;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.Ordered;
@@ -28,11 +31,14 @@ public class BearerTokenAuthFilter extends OncePerRequestFilter {
     private static final String BEARER_PREFIX = "Bearer ";
 
     private final AppProperties appProperties;
+    private final AuthService authService;
     private final ObjectMapper objectMapper;
     private final UrlPathHelper urlPathHelper = new UrlPathHelper();
 
-    public BearerTokenAuthFilter(AppProperties appProperties, ObjectMapper objectMapper) {
+    public BearerTokenAuthFilter(
+            AppProperties appProperties, AuthService authService, ObjectMapper objectMapper) {
         this.appProperties = appProperties;
+        this.authService = authService;
         this.objectMapper = objectMapper;
     }
 
@@ -45,31 +51,63 @@ public class BearerTokenAuthFilter extends OncePerRequestFilter {
             filterChain.doFilter(request, response);
             return;
         }
+        if (isPublicAuthPath(request.getMethod(), path)) {
+            filterChain.doFilter(request, response);
+            return;
+        }
         if (!requiresAuth(path)) {
             filterChain.doFilter(request, response);
             return;
         }
 
-        String configuredToken = appProperties.getApiToken();
         String authHeader = request.getHeader("Authorization");
-        if (configuredToken == null
-                || configuredToken.isBlank()
-                || authHeader == null
-                || !authHeader.startsWith(BEARER_PREFIX)) {
+        if (authHeader == null || !authHeader.startsWith(BEARER_PREFIX)) {
             rejectUnauthorized(request, path, response);
             return;
         }
 
         String providedToken = authHeader.substring(BEARER_PREFIX.length());
-        boolean matched = MessageDigest.isEqual(
-                configuredToken.getBytes(StandardCharsets.UTF_8),
-                providedToken.getBytes(StandardCharsets.UTF_8));
-        if (!matched) {
+        String resolvedUserId = resolveAuthenticatedUser(providedToken, path);
+        if (resolvedUserId == null) {
             rejectUnauthorized(request, path, response);
             return;
         }
 
-        filterChain.doFilter(request, response);
+        try {
+            UserContext.set(resolvedUserId);
+            filterChain.doFilter(request, response);
+        } finally {
+            UserContext.clear();
+        }
+    }
+
+    private String resolveAuthenticatedUser(String providedToken, String path) {
+        if (providedToken == null || providedToken.isBlank()) {
+            return null;
+        }
+        String configuredToken = appProperties.getApiToken();
+        if (configuredToken != null
+                && !configuredToken.isBlank()
+                && MessageDigest.isEqual(
+                        configuredToken.getBytes(StandardCharsets.UTF_8),
+                        providedToken.getBytes(StandardCharsets.UTF_8))) {
+            return UserContext.OWNER_USER_ID;
+        }
+        // MCP endpoints remain owner-token only unless explicitly authenticated via user session
+        if (path.equals("/mcp") || path.startsWith("/mcp/")) {
+            return null;
+        }
+        Optional<String> userId = authService.authenticateSessionToken(providedToken);
+        return userId.orElse(null);
+    }
+
+    private boolean isPublicAuthPath(String method, String path) {
+        if (!"POST".equalsIgnoreCase(method)) {
+            return false;
+        }
+        return "/api/v1/auth/apple".equals(path)
+                || "/api/v1/auth/register".equals(path)
+                || "/api/v1/auth/login".equals(path);
     }
 
     private boolean requiresAuth(String path) {

@@ -1,6 +1,7 @@
 package com.pomodoro408.config;
 
 import jakarta.annotation.PostConstruct;
+import java.util.List;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.context.EnvironmentAware;
 import org.springframework.core.env.Environment;
@@ -11,6 +12,7 @@ public class AppProperties implements EnvironmentAware {
 
     private String apiToken = "";
     private DeepSeekProperties deepseek = new DeepSeekProperties();
+    private AppleProperties apple = new AppleProperties();
     private Environment environment;
 
     public String getApiToken() {
@@ -27,6 +29,26 @@ public class AppProperties implements EnvironmentAware {
 
     public void setDeepseek(DeepSeekProperties deepseek) {
         this.deepseek = deepseek == null ? new DeepSeekProperties() : deepseek;
+    }
+
+    public AppleProperties getApple() {
+        return apple;
+    }
+
+    public void setApple(AppleProperties apple) {
+        this.apple = apple == null ? new AppleProperties() : apple;
+    }
+
+    public static class AppleProperties {
+        private List<String> allowedAudiences = List.of("com.pomodoro408.app");
+
+        public List<String> getAllowedAudiences() {
+            return allowedAudiences;
+        }
+
+        public void setAllowedAudiences(List<String> allowedAudiences) {
+            this.allowedAudiences = allowedAudiences == null ? List.of() : allowedAudiences;
+        }
     }
 
     public static class DeepSeekProperties {

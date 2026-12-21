@@ -7,6 +7,7 @@ import com.pomodoro408.domain.SessionSource;
 import com.pomodoro408.domain.SessionStatus;
 import com.pomodoro408.domain.StudySessionDto;
 import com.pomodoro408.domain.Subject;
+import com.pomodoro408.security.UserContext;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.HashMap;
@@ -30,15 +31,17 @@ public class StudySessionRepository {
     }
 
     public Optional<StudySessionDto> findById(String id) {
-        return jdbcClient.sql("SELECT * FROM study_sessions WHERE id = :id")
+        return jdbcClient.sql("SELECT * FROM study_sessions WHERE id = :id AND user_id = :userId")
                 .param("id", id)
+                .param("userId", UserContext.currentUserId())
                 .query(this::mapRow)
                 .optional();
     }
 
     public Optional<StudySessionDto> findActiveById(String id) {
-        return jdbcClient.sql("SELECT * FROM study_sessions WHERE id = :id AND deleted_at IS NULL")
+        return jdbcClient.sql("SELECT * FROM study_sessions WHERE id = :id AND user_id = :userId AND deleted_at IS NULL")
                 .param("id", id)
+                .param("userId", UserContext.currentUserId())
                 .query(this::mapRow)
                 .optional();
     }
@@ -50,7 +53,7 @@ public class StudySessionRepository {
             String toUtcExclusive,
             int limit,
             int offset) {
-        StringBuilder sql = new StringBuilder("SELECT * FROM study_sessions WHERE deleted_at IS NULL");
+        StringBuilder sql = new StringBuilder("SELECT * FROM study_sessions WHERE user_id = :userId AND deleted_at IS NULL");
         Map<String, Object> params = buildFilterClause(sql, subject, status, fromUtcInclusive, toUtcExclusive);
         sql.append(" ORDER BY started_at DESC, id ASC LIMIT :limit OFFSET :offset");
         params.put("limit", limit);
@@ -72,7 +75,7 @@ public class StudySessionRepository {
                        (review_html IS NOT NULL AND TRIM(review_html) <> '') AS has_review,
                        COALESCE(LENGTH(CAST(review_html AS BLOB)), 0) AS review_html_bytes,
                        review_status, review_count, last_reviewed_at
-                FROM study_sessions WHERE deleted_at IS NULL""");
+                FROM study_sessions WHERE user_id = :userId AND deleted_at IS NULL""");
         Map<String, Object> params = buildFilterClause(sql, subject, status, fromUtcInclusive, toUtcExclusive);
         sql.append(" ORDER BY started_at DESC, id ASC LIMIT :limit OFFSET :offset");
         params.put("limit", limit);
@@ -82,7 +85,7 @@ public class StudySessionRepository {
 
     public long countActiveFiltered(
             Subject subject, SessionStatus status, String fromUtcInclusive, String toUtcExclusive) {
-        StringBuilder sql = new StringBuilder("SELECT COUNT(1) FROM study_sessions WHERE deleted_at IS NULL");
+        StringBuilder sql = new StringBuilder("SELECT COUNT(1) FROM study_sessions WHERE user_id = :userId AND deleted_at IS NULL");
         Map<String, Object> params = buildFilterClause(sql, subject, status, fromUtcInclusive, toUtcExclusive);
         Long count = jdbcClient.sql(sql.toString()).params(params).query(Long.class).single();
         return count == null ? 0L : count;
@@ -90,7 +93,7 @@ public class StudySessionRepository {
 
     public List<SessionStatRow> findActiveStatsInRange(String fromUtcInclusive, String toUtcExclusive) {
         StringBuilder sql = new StringBuilder(
-                "SELECT subject, status, actual_seconds, started_at FROM study_sessions WHERE deleted_at IS NULL");
+                "SELECT subject, status, actual_seconds, started_at FROM study_sessions WHERE user_id = :userId AND deleted_at IS NULL");
         Map<String, Object> params = buildFilterClause(sql, null, null, fromUtcInclusive, toUtcExclusive);
         sql.append(" ORDER BY started_at ASC");
         return jdbcClient.sql(sql.toString())
@@ -105,7 +108,8 @@ public class StudySessionRepository {
 
     public List<StudySessionDto> findBySyncSeqRange(long afterSeq, long upToSeq) {
         return jdbcClient.sql(
-                        "SELECT * FROM study_sessions WHERE sync_seq > :afterSeq AND sync_seq <= :upToSeq ORDER BY sync_seq ASC, id ASC")
+                        "SELECT * FROM study_sessions WHERE user_id = :userId AND sync_seq > :afterSeq AND sync_seq <= :upToSeq ORDER BY sync_seq ASC, id ASC")
+                .param("userId", UserContext.currentUserId())
                 .param("afterSeq", afterSeq)
                 .param("upToSeq", upToSeq)
                 .query(this::mapRow)
@@ -113,14 +117,15 @@ public class StudySessionRepository {
     }
 
     public void insert(StudySessionDto row) {
+        String userId = UserContext.currentUserId();
         jdbcClient.sql("""
                         INSERT INTO study_sessions (
-                            id, subject, topic_tag, task_id, mode, status,
+                            id, user_id, subject, topic_tag, task_id, mode, status,
                             planned_minutes, actual_seconds, started_at, ended_at,
                             interrupt_reason, note, source, created_at, updated_at, sync_seq, deleted_at,
                             review_html, review_status, review_count, last_reviewed_at
                         ) VALUES (
-                            :id, :subject, :topicTag, :taskId, :mode, :status,
+                            :id, :userId, :subject, :topicTag, :taskId, :mode, :status,
                             :plannedMinutes, :actualSeconds, :startedAt, :endedAt,
                             :interruptReason, :note, :source, :createdAt, :updatedAt, :syncSeq, :deletedAt,
                             :reviewHtml, :reviewStatus, :reviewCount, :lastReviewedAt
@@ -128,14 +133,14 @@ public class StudySessionRepository {
                         """)
                 .params(toParams(row))
                 .update();
-        jdbcClient.sql("UPDATE study_sessions SET review_state_seq = ? WHERE id = ?")
-                .params(row.syncSeq(), row.id()).update();
+        jdbcClient.sql("UPDATE study_sessions SET review_state_seq = ? WHERE id = ? AND user_id = ?")
+                .params(row.syncSeq(), row.id(), userId).update();
         cards.mirrorSession(row);
     }
 
     public long reviewStateSeq(String id) {
-        return jdbcClient.sql("SELECT review_state_seq FROM study_sessions WHERE id = ?")
-                .param(id).query(Long.class).single();
+        return jdbcClient.sql("SELECT review_state_seq FROM study_sessions WHERE id = ? AND user_id = ?")
+                .params(id, UserContext.currentUserId()).query(Long.class).single();
     }
 
     public boolean hasReviewCard(String sessionId) {
@@ -147,6 +152,7 @@ public class StudySessionRepository {
     }
 
     public void update(StudySessionDto row) {
+        String userId = UserContext.currentUserId();
         row = cards.preserveDeletedReview(row);
         var previous = findById(row.id()).orElseThrow();
         boolean reviewChanged = !java.util.Objects.equals(previous.reviewHtml(), row.reviewHtml())
@@ -175,20 +181,21 @@ public class StudySessionRepository {
                             review_status = :reviewStatus,
                             review_count = :reviewCount,
                             last_reviewed_at = :lastReviewedAt
-                        WHERE id = :id
+                        WHERE id = :id AND user_id = :userId
                         """)
                 .params(toParams(row))
                 .update();
         if (reviewChanged) {
-            jdbcClient.sql("UPDATE study_sessions SET review_state_seq = ? WHERE id = ?")
-                    .params(row.syncSeq(), row.id()).update();
+            jdbcClient.sql("UPDATE study_sessions SET review_state_seq = ? WHERE id = ? AND user_id = ?")
+                    .params(row.syncSeq(), row.id(), userId).update();
         }
         cards.mirrorSession(row);
     }
 
     private Map<String, Object> toParams(StudySessionDto row) {
-        Map<String, Object> params = new HashMap<>(24);
+        Map<String, Object> params = new HashMap<>(26);
         params.put("id", row.id());
+        params.put("userId", UserContext.currentUserId());
         params.put("subject", row.subject().name());
         params.put("topicTag", row.topicTag());
         params.put("taskId", row.taskId());
@@ -219,6 +226,7 @@ public class StudySessionRepository {
             String fromUtcInclusive,
             String toUtcExclusive) {
         Map<String, Object> params = new HashMap<>();
+        params.put("userId", UserContext.currentUserId());
         if (subject != null) {
             sql.append(" AND subject = :subject");
             params.put("subject", subject.name());

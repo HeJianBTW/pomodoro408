@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.pomodoro408.api.ApiException;
 import com.pomodoro408.api.ErrorCode;
+import com.pomodoro408.security.UserContext;
 import com.pomodoro408.service.DeepSeekClient.ChatMessage;
 import com.pomodoro408.service.DeepSeekClient.ChatResult;
 import java.nio.charset.StandardCharsets;
@@ -36,11 +37,22 @@ public class TopicWeaveService {
     private final DeepSeekClient deepSeek;
     private final ObjectMapper objectMapper;
     private final JdbcTemplate jdbcTemplate;
+    private final AiUsageService aiUsageService;
 
-    public TopicWeaveService(DeepSeekClient deepSeek, ObjectMapper objectMapper, JdbcTemplate jdbcTemplate) {
+    @org.springframework.beans.factory.annotation.Autowired
+    public TopicWeaveService(
+            DeepSeekClient deepSeek,
+            ObjectMapper objectMapper,
+            JdbcTemplate jdbcTemplate,
+            AiUsageService aiUsageService) {
         this.deepSeek = deepSeek;
         this.objectMapper = objectMapper;
         this.jdbcTemplate = jdbcTemplate;
+        this.aiUsageService = aiUsageService;
+    }
+
+    public TopicWeaveService(DeepSeekClient deepSeek, ObjectMapper objectMapper, JdbcTemplate jdbcTemplate) {
+        this(deepSeek, objectMapper, jdbcTemplate, null);
     }
 
     public record CardInput(String id, String title, String summary, String rawNote) {}
@@ -116,6 +128,9 @@ public class TopicWeaveService {
 
         WeaveResponse response = parseAndNormalize(topicName, result.answer(), result.model(), sanitizedCards, cardById);
         saveCache(cacheKey, topicName, sanitizedCards.size(), response);
+        if (aiUsageService != null) {
+            aiUsageService.record(AiUsageService.FEATURE_TOPIC_WEAVE, 2);
+        }
         long elapsedMs = System.currentTimeMillis() - startedAtMs;
         log.info(
                 "Topic weave completed topic={} cards={} stages={} model={} elapsedMs={}",
@@ -130,7 +145,9 @@ public class TopicWeaveService {
     private String computeCacheKey(String topicName, List<CardInput> cards) {
         try {
             MessageDigest md = MessageDigest.getInstance("SHA-256");
-            md.update("v1|".getBytes(StandardCharsets.UTF_8));
+            md.update("v2|".getBytes(StandardCharsets.UTF_8));
+            md.update(UserContext.currentUserId().getBytes(StandardCharsets.UTF_8));
+            md.update("|".getBytes(StandardCharsets.UTF_8));
             md.update(topicName.getBytes(StandardCharsets.UTF_8));
             List<CardInput> sorted = new ArrayList<>(cards);
             sorted.sort(Comparator.comparing(CardInput::id));
@@ -153,9 +170,10 @@ public class TopicWeaveService {
     private WeaveResponse loadCached(String cacheKey) {
         try {
             List<String> rows = jdbcTemplate.query(
-                    "SELECT response_json FROM topic_weave_cache WHERE cache_key = ?",
+                    "SELECT response_json FROM topic_weave_cache WHERE cache_key = ? AND user_id = ?",
                     (rs, rowNum) -> rs.getString(1),
-                    cacheKey);
+                    cacheKey,
+                    UserContext.currentUserId());
             if (rows.isEmpty() || rows.get(0) == null || rows.get(0).isBlank()) {
                 return null;
             }
@@ -171,15 +189,17 @@ public class TopicWeaveService {
             String json = objectMapper.writeValueAsString(response);
             jdbcTemplate.update(
                     """
-                    INSERT INTO topic_weave_cache (cache_key, topic_name, card_count, response_json, updated_at)
-                    VALUES (?, ?, ?, ?, ?)
+                    INSERT INTO topic_weave_cache (cache_key, user_id, topic_name, card_count, response_json, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
                     ON CONFLICT(cache_key) DO UPDATE SET
+                        user_id = excluded.user_id,
                         topic_name = excluded.topic_name,
                         card_count = excluded.card_count,
                         response_json = excluded.response_json,
                         updated_at = excluded.updated_at
                     """,
                     cacheKey,
+                    UserContext.currentUserId(),
                     topicName,
                     cardCount,
                     json,

@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
@@ -32,9 +33,16 @@ public class NoteImageExtractService {
             """;
 
     private final DeepSeekClient deepSeekClient;
+    private final AiUsageService aiUsageService;
+
+    @Autowired
+    public NoteImageExtractService(DeepSeekClient deepSeekClient, AiUsageService aiUsageService) {
+        this.deepSeekClient = deepSeekClient;
+        this.aiUsageService = aiUsageService;
+    }
 
     public NoteImageExtractService(DeepSeekClient deepSeekClient) {
-        this.deepSeekClient = deepSeekClient;
+        this(deepSeekClient, null);
     }
 
     public record ExtractRequest(String topicName, String userNote, List<String> images) {}
@@ -78,6 +86,9 @@ public class NoteImageExtractService {
         }
 
         String extracted = result.answer().trim();
+        if (aiUsageService != null) {
+            aiUsageService.record(AiUsageService.FEATURE_VISION_EXTRACT, validImages.size());
+        }
         String combined = userNote.isEmpty()
                 ? extracted
                 : userNote + "\n\n【拍照笔记】\n" + extracted;

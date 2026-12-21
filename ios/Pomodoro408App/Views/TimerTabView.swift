@@ -586,7 +586,11 @@ struct TimerTabView: View {
 
     private var syncDotButton: some View {
         Button {
-            Task { await coordinator.syncNow(silent: false) }
+            if !coordinator.isCloudConfigured {
+                coordinator.isAuthSheetPresented = true
+            } else {
+                Task { await coordinator.syncNow(silent: false) }
+            }
         } label: {
             Group {
                 if coordinator.isSyncing {
@@ -879,8 +883,8 @@ private struct SessionSummarySheet: View {
                                         .foregroundStyle(.primary)
                                         .padding(.horizontal, 11)
                                         .padding(.vertical, 7)
-                                        .monolithGlassCapsule(interactive: true)
                                 }
+                                .monolithGlassCapsule(interactive: true)
                                 .buttonStyle(MonolithPressButtonStyle())
                                 .disabled(isExtractingImages || remainingPhotoSlots == 0 || !isCloudConfigured)
                                 .opacity((remainingPhotoSlots == 0 || !isCloudConfigured) ? 0.45 : 1)
@@ -888,7 +892,7 @@ private struct SessionSummarySheet: View {
                                 Spacer(minLength: 4)
 
                                 if !isCloudConfigured {
-                                    Text("配置云端后可识图")
+                                    Text("登录后可识图")
                                         .font(.caption2)
                                         .foregroundStyle(.tertiary)
                                 } else if !attachedPhotos.isEmpty {

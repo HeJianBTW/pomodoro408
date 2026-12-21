@@ -3,6 +3,7 @@ package com.pomodoro408.repository;
 import com.pomodoro408.domain.StudyTaskRow;
 import com.pomodoro408.domain.Subject;
 import com.pomodoro408.domain.TaskStatus;
+import com.pomodoro408.security.UserContext;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
@@ -27,30 +28,34 @@ public class StudyTaskRepository {
     }
 
     public Optional<StudyTaskRow> findById(String id) {
-        return jdbcClient.sql("SELECT * FROM study_tasks WHERE id = :id")
+        return jdbcClient.sql("SELECT * FROM study_tasks WHERE id = :id AND user_id = :userId")
                 .param("id", id)
+                .param("userId", UserContext.currentUserId())
                 .query(this::mapRow)
                 .optional();
     }
 
     public Optional<StudyTaskRow> findActiveById(String id) {
-        return jdbcClient.sql("SELECT * FROM study_tasks WHERE id = :id AND deleted_at IS NULL")
+        return jdbcClient.sql("SELECT * FROM study_tasks WHERE id = :id AND user_id = :userId AND deleted_at IS NULL")
                 .param("id", id)
+                .param("userId", UserContext.currentUserId())
                 .query(this::mapRow)
                 .optional();
     }
 
     public boolean existsById(String id) {
-        return jdbcClient.sql("SELECT 1 FROM study_tasks WHERE id = :id LIMIT 1")
+        return jdbcClient.sql("SELECT 1 FROM study_tasks WHERE id = :id AND user_id = :userId LIMIT 1")
                 .param("id", id)
+                .param("userId", UserContext.currentUserId())
                 .query(Integer.class)
                 .optional()
                 .isPresent();
     }
 
     public List<StudyTaskRow> findAllActive(Subject subject, TaskStatus status) {
-        StringBuilder sql = new StringBuilder("SELECT * FROM study_tasks WHERE deleted_at IS NULL");
+        StringBuilder sql = new StringBuilder("SELECT * FROM study_tasks WHERE user_id = :userId AND deleted_at IS NULL");
         Map<String, Object> params = new HashMap<>();
+        params.put("userId", UserContext.currentUserId());
         if (subject != null) {
             sql.append(" AND subject = :subject");
             params.put("subject", subject.name());
@@ -70,9 +75,10 @@ public class StudyTaskRepository {
                                COUNT(1) AS unfinished_cnt,
                                SUM(CASE WHEN due_date IS NOT NULL AND due_date < :today THEN 1 ELSE 0 END) AS overdue_cnt
                         FROM study_tasks
-                        WHERE deleted_at IS NULL AND status <> 'DONE'
+                        WHERE user_id = :userId AND deleted_at IS NULL AND status <> 'DONE'
                         GROUP BY subject
                         """)
+                .param("userId", UserContext.currentUserId())
                 .param("today", todayStr)
                 .query((rs, rowNum) -> Map.entry(
                         Subject.valueOf(rs.getString("subject")),
@@ -84,7 +90,8 @@ public class StudyTaskRepository {
 
     public List<StudyTaskRow> findBySyncSeqRange(long afterSeq, long upToSeq) {
         return jdbcClient.sql(
-                        "SELECT * FROM study_tasks WHERE sync_seq > :afterSeq AND sync_seq <= :upToSeq ORDER BY sync_seq ASC, id ASC")
+                        "SELECT * FROM study_tasks WHERE user_id = :userId AND sync_seq > :afterSeq AND sync_seq <= :upToSeq ORDER BY sync_seq ASC, id ASC")
+                .param("userId", UserContext.currentUserId())
                 .param("afterSeq", afterSeq)
                 .param("upToSeq", upToSeq)
                 .query(this::mapRow)
@@ -94,11 +101,11 @@ public class StudyTaskRepository {
     public void insert(StudyTaskRow row) {
         jdbcClient.sql("""
                         INSERT INTO study_tasks (
-                            id, title, subject, topic_tag, status,
+                            id, user_id, title, subject, topic_tag, status,
                             estimated_pomodoros, manual_pomodoro_adjustment,
                             due_date, note, created_at, updated_at, sync_seq, deleted_at
                         ) VALUES (
-                            :id, :title, :subject, :topicTag, :status,
+                            :id, :userId, :title, :subject, :topicTag, :status,
                             :estimatedPomodoros, :manualPomodoroAdjustment,
                             :dueDate, :note, :createdAt, :updatedAt, :syncSeq, :deletedAt
                         )
@@ -122,7 +129,7 @@ public class StudyTaskRepository {
                             updated_at = :updatedAt,
                             sync_seq = :syncSeq,
                             deleted_at = :deletedAt
-                        WHERE id = :id
+                        WHERE id = :id AND user_id = :userId
                         """)
                 .params(toParams(row))
                 .update();
@@ -131,10 +138,12 @@ public class StudyTaskRepository {
     public int countAutoPomodorosForTask(String taskId) {
         Integer count = jdbcClient.sql("""
                         SELECT COUNT(1) FROM study_sessions
-                        WHERE task_id = :taskId
+                        WHERE user_id = :userId
+                          AND task_id = :taskId
                           AND deleted_at IS NULL
                           AND status IN ('COMPLETED', 'MANUAL')
                         """)
+                .param("userId", UserContext.currentUserId())
                 .param("taskId", taskId)
                 .query(Integer.class)
                 .single();
@@ -147,7 +156,8 @@ public class StudyTaskRepository {
         }
         List<String> idList = new ArrayList<>(taskIds);
         StringBuilder placeholders = new StringBuilder();
-        Map<String, Object> params = new HashMap<>(idList.size() * 2);
+        Map<String, Object> params = new HashMap<>(idList.size() * 2 + 2);
+        params.put("userId", UserContext.currentUserId());
         for (int i = 0; i < idList.size(); i++) {
             if (i > 0) {
                 placeholders.append(',');
@@ -157,7 +167,7 @@ public class StudyTaskRepository {
             params.put(key, idList.get(i));
         }
         String sql = "SELECT task_id, COUNT(1) AS cnt FROM study_sessions "
-                + "WHERE deleted_at IS NULL AND status IN ('COMPLETED', 'MANUAL') "
+                + "WHERE user_id = :userId AND deleted_at IS NULL AND status IN ('COMPLETED', 'MANUAL') "
                 + "AND task_id IN (" + placeholders + ") GROUP BY task_id";
         Map<String, Integer> counts = new HashMap<>();
         jdbcClient.sql(sql)
@@ -169,8 +179,9 @@ public class StudyTaskRepository {
     }
 
     private Map<String, Object> toParams(StudyTaskRow row) {
-        Map<String, Object> params = new HashMap<>(16);
+        Map<String, Object> params = new HashMap<>(18);
         params.put("id", row.id());
+        params.put("userId", UserContext.currentUserId());
         params.put("title", row.title());
         params.put("subject", row.subject().name());
         params.put("topicTag", row.topicTag());

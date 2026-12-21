@@ -1,7 +1,8 @@
 package com.pomodoro408.repository;
 
-import com.pomodoro408.domain.*;
 import com.pomodoro408.api.ApiException;
+import com.pomodoro408.domain.*;
+import com.pomodoro408.security.UserContext;
 import com.pomodoro408.service.ReviewCardService.CardSummary;
 import java.util.*;
 import org.springframework.jdbc.core.RowMapper;
@@ -26,22 +27,23 @@ public class ReviewCardRepository {
             r.getLong("sync_seq"), r.getString("deleted_at"));
 
     public Optional<ReviewCardDto> find(String id) {
-        return jdbc.sql("SELECT * FROM review_cards WHERE id = ?").param(id).query(MAPPER).optional();
+        return jdbc.sql("SELECT * FROM review_cards WHERE id = ? AND user_id = ?")
+                .params(id, UserContext.currentUserId()).query(MAPPER).optional();
     }
 
     public Optional<ReviewCardDto> findBySource(String id) {
-        return jdbc.sql("SELECT * FROM review_cards WHERE source_session_id = ?")
-                .param(id).query(MAPPER).optional();
+        return jdbc.sql("SELECT * FROM review_cards WHERE source_session_id = ? AND user_id = ?")
+                .params(id, UserContext.currentUserId()).query(MAPPER).optional();
     }
 
     public long reviewStateSeq(String id) {
-        return jdbc.sql("SELECT review_state_seq FROM review_cards WHERE id = ?")
-                .param(id).query(Long.class).single();
+        return jdbc.sql("SELECT review_state_seq FROM review_cards WHERE id = ? AND user_id = ?")
+                .params(id, UserContext.currentUserId()).query(Long.class).single();
     }
 
     public List<ReviewCardDto> findBySyncSeqRange(long afterSeq, long throughSeq) {
-        return jdbc.sql("SELECT * FROM review_cards WHERE sync_seq > ? AND sync_seq <= ? ORDER BY sync_seq ASC")
-                .params(afterSeq, throughSeq).query(MAPPER).list();
+        return jdbc.sql("SELECT * FROM review_cards WHERE user_id = ? AND sync_seq > ? AND sync_seq <= ? ORDER BY sync_seq ASC")
+                .params(UserContext.currentUserId(), afterSeq, throughSeq).query(MAPPER).list();
     }
 
     public List<CardSummary> list(Subject subject, ReviewStatus status, int limit, int offset) {
@@ -49,11 +51,13 @@ public class ReviewCardRepository {
                 SELECT id, source_session_id, subject, topic_tag, title, review_status,
                 review_count, last_reviewed_at, sync_seq, updated_at,
                 (review_html IS NOT NULL AND TRIM(review_html, :whitespace) <> '') AS has_review
-                FROM review_cards WHERE deleted_at IS NULL
+                FROM review_cards WHERE user_id = :userId AND deleted_at IS NULL
                 AND (:subject IS NULL OR subject = :subject)
                 AND (:status IS NULL OR review_status = :status)
                 ORDER BY updated_at DESC, id ASC LIMIT :limit OFFSET :offset
-                """).param("whitespace", "\t\n\u000B\f\r\u001C\u001D\u001E\u001F \u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2008\u2009\u200A\u2028\u2029\u205F\u3000")
+                """)
+                .param("userId", UserContext.currentUserId())
+                .param("whitespace", "\t\n\u000B\f\r\u001C\u001D\u001E\u001F \u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2008\u2009\u200A\u2028\u2029\u205F\u3000")
                 .param("subject", subject == null ? null : subject.name())
                 .param("status", status == null ? null : status.name())
                 .param("limit", limit).param("offset", offset).query((r, i) -> new CardSummary(
@@ -80,12 +84,13 @@ public class ReviewCardRepository {
     }
 
     private void write(ReviewCardDto card, boolean update, long reviewStateSeq) {
+        String userId = UserContext.currentUserId();
         String sql = """
                 INSERT INTO review_cards
-                (id, source_session_id, subject, topic_tag, title, raw_note, review_html,
+                (id, user_id, source_session_id, subject, topic_tag, title, raw_note, review_html,
                  review_status, review_count, last_reviewed_at, created_at, updated_at, sync_seq, deleted_at,
                  review_state_seq)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """;
         if (update) {
             sql += """
@@ -99,11 +104,12 @@ public class ReviewCardRepository {
                     OR review_cards.review_count IS NOT excluded.review_count
                     OR review_cards.last_reviewed_at IS NOT excluded.last_reviewed_at
                     THEN excluded.review_state_seq ELSE review_cards.review_state_seq END
-                WHERE review_cards.deleted_at IS NULL
+                WHERE review_cards.user_id = excluded.user_id
+                  AND review_cards.deleted_at IS NULL
                   AND review_cards.source_session_id IS excluded.source_session_id
                 """;
         }
-        int changed = jdbc.sql(sql).params(card.id(), card.sourceSessionId(), card.subject().name(), card.topicTag(),
+        int changed = jdbc.sql(sql).params(card.id(), userId, card.sourceSessionId(), card.subject().name(), card.topicTag(),
                 card.title(), card.rawNote(), card.reviewHtml(), card.reviewStatus().name(),
                 card.reviewCount(), card.lastReviewedAt(), card.createdAt(), card.updatedAt(),
                 card.syncSeq(), card.deletedAt(), reviewStateSeq).update();
@@ -113,8 +119,9 @@ public class ReviewCardRepository {
     }
 
     public void mirrorSession(StudySessionDto session) {
-        var existing = jdbc.sql("SELECT * FROM review_cards WHERE source_session_id = ?")
-                .param(session.id()).query(MAPPER).optional();
+        String userId = UserContext.currentUserId();
+        var existing = jdbc.sql("SELECT * FROM review_cards WHERE source_session_id = ? AND user_id = ?")
+                .params(session.id(), userId).query(MAPPER).optional();
         boolean hasHistory = session.reviewStatus() != null || session.reviewCount() > 0
                 || session.lastReviewedAt() != null
                 || session.reviewHtml() != null && !session.reviewHtml().isBlank();
@@ -145,8 +152,8 @@ public class ReviewCardRepository {
                 session.reviewStatus() == null ? ReviewStatus.PENDING : session.reviewStatus(),
                 session.reviewCount(), session.lastReviewedAt(), session.createdAt(),
                 UtcTime.nowString(), sequence.nextSeq(), session.deletedAt());
-        long stateSeq = jdbc.sql("SELECT review_state_seq FROM study_sessions WHERE id = ?")
-                .param(session.id()).query(Long.class).single();
+        long stateSeq = jdbc.sql("SELECT review_state_seq FROM study_sessions WHERE id = ? AND user_id = ?")
+                .params(session.id(), userId).query(Long.class).single();
         if (card == null) {
             insert(updated, stateSeq);
         } else {
@@ -155,7 +162,9 @@ public class ReviewCardRepository {
     }
 
     private String availableSessionCardId(String sessionId) {
-        return find(sessionId).isPresent() ? UUID.randomUUID().toString() : sessionId;
+        boolean exists = jdbc.sql("SELECT 1 FROM review_cards WHERE id = ? LIMIT 1")
+                .param(sessionId).query(Integer.class).optional().isPresent();
+        return exists ? UUID.randomUUID().toString() : sessionId;
     }
 
     public void requireActiveReview(String sessionId) {
@@ -175,16 +184,17 @@ public class ReviewCardRepository {
         if (card.sourceSessionId() == null) {
             return;
         }
+        String userId = UserContext.currentUserId();
         String html = card.deletedAt() == null ? card.reviewHtml() : null;
         String status = card.deletedAt() == null ? card.reviewStatus().name() : null;
         int count = card.deletedAt() == null ? card.reviewCount() : 0;
         String reviewedAt = card.deletedAt() == null ? card.lastReviewedAt() : null;
         boolean changed = jdbc.sql("""
                 SELECT EXISTS(SELECT 1 FROM study_sessions
-                WHERE id = ? AND deleted_at IS NULL AND
+                WHERE id = ? AND user_id = ? AND deleted_at IS NULL AND
                 (review_html IS NOT ? OR review_status IS NOT ?
                  OR review_count IS NOT ? OR last_reviewed_at IS NOT ?))
-                """).params(card.sourceSessionId(), html, status, count, reviewedAt).query(Boolean.class).single();
+                """).params(card.sourceSessionId(), userId, html, status, count, reviewedAt).query(Boolean.class).single();
         if (!changed) {
             return;
         }
@@ -192,7 +202,7 @@ public class ReviewCardRepository {
         jdbc.sql("""
                 UPDATE study_sessions SET review_html = ?, review_status = ?,
                 review_count = ?, last_reviewed_at = ?, sync_seq = ?, review_state_seq = ?
-                WHERE id = ? AND deleted_at IS NULL
-                """).params(html, status, count, reviewedAt, seq, seq, card.sourceSessionId()).update();
+                WHERE id = ? AND user_id = ? AND deleted_at IS NULL
+                """).params(html, status, count, reviewedAt, seq, seq, card.sourceSessionId(), userId).update();
     }
 }

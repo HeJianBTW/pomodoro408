@@ -10,6 +10,7 @@ import com.pomodoro408.domain.ReviewCardDto;
 import com.pomodoro408.domain.StudySessionDto;
 import com.pomodoro408.repository.ReviewCardRepository;
 import com.pomodoro408.repository.StudySessionRepository;
+import com.pomodoro408.security.UserContext;
 import com.pomodoro408.service.DeepSeekClient.ChatMessage;
 import com.pomodoro408.service.ReviewCardService.CreateCard;
 import jakarta.annotation.PreDestroy;
@@ -90,6 +91,7 @@ public class AutoReviewCardService {
     private final ReviewCardRepository reviewCardRepository;
     private final ReviewCardService reviewCardService;
     private final StudySessionRepository studySessionRepository;
+    private final AiUsageService aiUsageService;
 
     private final TransactionTemplate transactions;
     private final Map<String, String> queuedNotes = new ConcurrentHashMap<>();
@@ -98,6 +100,28 @@ public class AutoReviewCardService {
         t.setDaemon(true);
         return t;
     });
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public AutoReviewCardService(
+            CardLayoutClient layout,
+            TransactionTemplate transactions,
+            ObjectMapper mapper,
+            DeepSeekClient deepSeekClient,
+            AppProperties appProperties,
+            ReviewCardRepository reviewCardRepository,
+            ReviewCardService reviewCardService,
+            StudySessionRepository studySessionRepository,
+            AiUsageService aiUsageService) {
+        this.layout = layout;
+        this.transactions = transactions;
+        this.mapper = mapper;
+        this.deepSeekClient = deepSeekClient;
+        this.appProperties = appProperties;
+        this.reviewCardRepository = reviewCardRepository;
+        this.reviewCardService = reviewCardService;
+        this.studySessionRepository = studySessionRepository;
+        this.aiUsageService = aiUsageService;
+    }
 
     public AutoReviewCardService(
             CardLayoutClient layout,
@@ -108,14 +132,8 @@ public class AutoReviewCardService {
             ReviewCardRepository reviewCardRepository,
             ReviewCardService reviewCardService,
             StudySessionRepository studySessionRepository) {
-        this.layout = layout;
-        this.transactions = transactions;
-        this.mapper = mapper;
-        this.deepSeekClient = deepSeekClient;
-        this.appProperties = appProperties;
-        this.reviewCardRepository = reviewCardRepository;
-        this.reviewCardService = reviewCardService;
-        this.studySessionRepository = studySessionRepository;
+        this(layout, transactions, mapper, deepSeekClient, appProperties, reviewCardRepository,
+                reviewCardService, studySessionRepository, null);
     }
 
     @PreDestroy
@@ -150,10 +168,11 @@ public class AutoReviewCardService {
             return;
         }
         String sessionId = session.id();
+        String userId = UserContext.currentUserId();
         if (queuedNotes.put(sessionId, session.note()) != null) {
             return;
         }
-        executor.submit(() -> {
+        executor.submit(() -> UserContext.runAs(userId, () -> {
             try {
                 generateNowIfEligible(sessionId);
             } catch (Exception ex) {
@@ -165,7 +184,7 @@ public class AutoReviewCardService {
                             .ifPresent(this::enqueueIfEligible);
                 }
             }
-        });
+        }));
     }
 
     public Optional<ReviewCardDto> generateNowIfEligible(String sessionId) {
@@ -213,8 +232,13 @@ public class AutoReviewCardService {
         }
 
         var saved = transactions.execute(status -> saveIfCurrent(session, html));
-        saved.ifPresent(card -> log.info("Auto-generated review card id={} for session={} model={}",
-                card.id(), sessionId, result.model()));
+        saved.ifPresent(card -> {
+            if (aiUsageService != null) {
+                aiUsageService.record(AiUsageService.FEATURE_AUTO_CARD, 2);
+            }
+            log.info("Auto-generated review card id={} for session={} model={}",
+                    card.id(), sessionId, result.model());
+        });
         return saved;
     }
 

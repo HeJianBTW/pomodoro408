@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.pomodoro408.api.ApiException;
 import com.pomodoro408.api.ErrorCode;
 import com.pomodoro408.domain.ReviewCardDto;
+import com.pomodoro408.security.UserContext;
 import com.pomodoro408.service.DeepSeekClient.ChatMessage;
 import com.pomodoro408.service.DeepSeekClient.ChatResult;
 import java.util.ArrayList;
@@ -36,12 +37,23 @@ public class CardQaService {
     private final ReviewCardService reviewCards;
     private final DeepSeekClient deepSeek;
     private final ObjectMapper objectMapper;
+    private final AiUsageService aiUsageService;
     private final ConcurrentHashMap<String, SuggestResponse> suggestionCache = new ConcurrentHashMap<>();
 
-    public CardQaService(ReviewCardService reviewCards, DeepSeekClient deepSeek, ObjectMapper objectMapper) {
+    @org.springframework.beans.factory.annotation.Autowired
+    public CardQaService(
+            ReviewCardService reviewCards,
+            DeepSeekClient deepSeek,
+            ObjectMapper objectMapper,
+            AiUsageService aiUsageService) {
         this.reviewCards = reviewCards;
         this.deepSeek = deepSeek;
         this.objectMapper = objectMapper;
+        this.aiUsageService = aiUsageService;
+    }
+
+    public CardQaService(ReviewCardService reviewCards, DeepSeekClient deepSeek, ObjectMapper objectMapper) {
+        this(reviewCards, deepSeek, objectMapper, null);
     }
 
     public record HistoryItem(String role, String content) {}
@@ -72,7 +84,8 @@ public class CardQaService {
                         safeReq.fallbackTitle(),
                         safeReq.fallbackSubject(),
                         safeReq.fallbackContent()));
-        String cacheKey = cardId
+        String cacheKey = UserContext.currentUserId()
+                + "::" + cardId
                 + "::" + context.subject()
                 + "::" + context.title()
                 + "::" + context.body().length()
@@ -101,10 +114,14 @@ public class CardQaService {
     public AskResponse ask(String cardId, AskRequest request) {
         List<ChatMessage> messages = prepareMessages(cardId, request);
         ChatResult result = deepSeek.complete(messages);
+        if (aiUsageService != null) {
+            aiUsageService.record(AiUsageService.FEATURE_CARD_QA, 1);
+        }
         return new AskResponse(result.answer(), result.model());
     }
 
     public SseEmitter askStream(String cardId, AskRequest request) {
+        String userId = UserContext.currentUserId();
         List<ChatMessage> messages = prepareMessages(cardId, request);
         SseEmitter emitter = new SseEmitter(90_000L);
         emitter.onTimeout(emitter::complete);
@@ -128,6 +145,9 @@ public class CardQaService {
                         throw new StreamAbortedException(sendErr);
                     }
                 });
+                if (aiUsageService != null) {
+                    aiUsageService.recordForUser(userId, AiUsageService.FEATURE_CARD_QA, 1);
+                }
                 emitter.send(SseEmitter.event()
                         .name("done")
                         .data(Map.of("done", true), MediaType.APPLICATION_JSON));

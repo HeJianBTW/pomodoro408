@@ -13,8 +13,8 @@ settings:
   base:
     SWIFT_VERSION: "6.0"
     IPHONEOS_DEPLOYMENT_TARGET: "17.0"
-    MARKETING_VERSION: "2.3.0"
-    CURRENT_PROJECT_VERSION: "5"
+    MARKETING_VERSION: "2.4.0"
+    CURRENT_PROJECT_VERSION: "6"
 
 targets:
   Pomodoro408App:
@@ -33,6 +33,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.pomodoro408.app
+        CODE_SIGN_ENTITLEMENTS: Pomodoro408App/Pomodoro408App.entitlements
         SUPPORTS_LIVE_ACTIVITIES: YES
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
       configs:

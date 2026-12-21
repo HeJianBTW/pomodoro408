@@ -134,6 +134,10 @@ private struct RootTabView: View {
         }
         .tint(MonolithPalette.accent(for: colorScheme))
         .modifier(NativeTabBarMinimizeModifier())
+        .sheet(isPresented: $bindableCoordinator.isAuthSheetPresented) {
+            AccountAuthSheet()
+                .environment(coordinator)
+        }
         .onOpenURL { url in
             if url.scheme == "pomodoro408" {
                 coordinator.selectedTab = .timer
