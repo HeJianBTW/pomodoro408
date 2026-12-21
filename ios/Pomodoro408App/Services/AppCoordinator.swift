@@ -3,6 +3,7 @@ import Observation
 import os
 import Pomodoro408Core
 import SwiftData
+import UIKit
 
 enum AppTab: Hashable {
     case timer
@@ -278,7 +279,65 @@ final class AppCoordinator {
         if selectedTaskName == oldName {
             selectTask(trimmed)
         }
+        migrateTopicTag(from: oldName, to: trimmed)
         return nil
+    }
+
+    /// Reassigns all active review cards and study sessions under `oldTopic` to `newTopic`,
+    /// keeping Knowledge Vault threads unified across task renames and manual topic merges.
+    func migrateTopicTag(from oldTopic: String, to newTopic: String) {
+        let source = oldTopic.trimmingCharacters(in: .whitespacesAndNewlines)
+        let target = newTopic.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !source.isEmpty, !target.isEmpty, source != target else { return }
+
+        guard let now = try? UtcTimestamp.format(Date()) else { return }
+        var changed = false
+
+        do {
+            let cards = try modelContext.fetch(
+                FetchDescriptor<LocalReviewCard>(predicate: #Predicate { $0.deletedAt == nil })
+            )
+            for card in cards {
+                let rawTag = card.topicTag?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let subject = Subject408(rawValue: card.subjectRaw) ?? .GENERAL
+                let resolved = CustomTaskResolver.displayName(
+                    topicTag: rawTag.isEmpty ? nil : rawTag,
+                    subject: subject
+                )
+                if rawTag == source || resolved == source {
+                    card.topicTag = target
+                    card.updatedAt = now
+                    card.reviewOnlyUpdate = false
+                    card.localRevision += 1
+                    card.syncStateRaw = SyncState.PENDING.rawValue
+                    changed = true
+                }
+            }
+
+            let sessions = try modelContext.fetch(
+                FetchDescriptor<LocalStudySession>(predicate: #Predicate { $0.deletedAt == nil })
+            )
+            for session in sessions {
+                let rawTag = session.topicTag?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if rawTag == source {
+                    session.topicTag = target
+                    session.updatedAt = now
+                    session.localRevision += 1
+                    session.syncStateRaw = SyncState.PENDING.rawValue
+                    changed = true
+                }
+            }
+
+            if changed {
+                try modelContext.save()
+                topicWeaveStore.invalidate(source)
+                topicWeaveStore.invalidate(target)
+                triggerAutoSync()
+            }
+        } catch {
+            modelContext.rollback()
+            lastStatusMessage = "迁移主题分类失败：\(error.localizedDescription)"
+        }
     }
 
     private func persistCustomTasks() {
@@ -1213,5 +1272,90 @@ final class AppCoordinator {
             .filter { !$0.isEmpty }
             .joined(separator: " ")
         return String(compact.prefix(700))
+    }
+
+    // MARK: - Multimodal Photo Note Extraction (DeepSeek-Flash Vision)
+
+    private struct NoteImageExtractPayload: Encodable {
+        let topicName: String
+        let userNote: String
+        let images: [String]
+    }
+
+    private struct NoteImageExtractReply: Decodable {
+        let extractedText: String
+        let combinedNote: String
+        let model: String?
+    }
+
+    func extractNotesFromImages(
+        topicName: String,
+        userNote: String,
+        images: [UIImage]
+    ) async throws -> String {
+        guard !images.isEmpty else {
+            return userNote
+        }
+
+        let normalizedBase = Self.normalizeServerURL(serverBaseURLString)
+        let token = KeychainTokenStore.loadToken().trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalizedBase.isEmpty, !token.isEmpty,
+              let url = URL(string: "\(normalizedBase)/api/v1/notes/extract-image") else {
+            throw CardQaError.serverMessage("请先在设置中配置服务器地址与 API Token 后再使用拍照识图")
+        }
+
+        let dataURLs = images.prefix(3).compactMap { Self.compressImageToDataURL($0) }
+        guard !dataURLs.isEmpty else {
+            throw CardQaError.serverMessage("无法读取所选照片，请重试")
+        }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 60
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(
+            NoteImageExtractPayload(
+                topicName: topicName,
+                userNote: userNote,
+                images: dataURLs
+            )
+        )
+
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw CardQaError.network("服务端响应异常")
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            if let err = try? JSONDecoder().decode(CardQaErrorReply.self, from: data),
+               let msg = err.message, !msg.isEmpty {
+                throw CardQaError.serverMessage(msg)
+            }
+            throw CardQaError.serverMessage("识图失败（HTTP \(http.statusCode)）")
+        }
+
+        let decoded = try JSONDecoder().decode(NoteImageExtractReply.self, from: data)
+        return decoded.combinedNote
+    }
+
+    private static func compressImageToDataURL(_ image: UIImage, maxDimension: CGFloat = 1600) -> String? {
+        let size = image.size
+        guard size.width > 0, size.height > 0 else { return nil }
+        let longest = max(size.width, size.height)
+        let targetImage: UIImage
+        if longest > maxDimension {
+            let scale = maxDimension / longest
+            let newSize = CGSize(width: floor(size.width * scale), height: floor(size.height * scale))
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            let renderer = UIGraphicsImageRenderer(size: newSize, format: format)
+            targetImage = renderer.image { _ in
+                image.draw(in: CGRect(origin: .zero, size: newSize))
+            }
+        } else {
+            targetImage = image
+        }
+        guard let jpeg = targetImage.jpegData(compressionQuality: 0.78) else { return nil }
+        return "data:image/jpeg;base64,\(jpeg.base64EncodedString())"
     }
 }

@@ -291,6 +291,21 @@ struct KnowledgeVaultView: View {
                         }
                     }
                     .buttonStyle(MonolithPressButtonStyle())
+                    .contextMenu {
+                        let targets = topicGroups.filter { $0.name != group.name }
+                        if !targets.isEmpty {
+                            Menu("合并到其他脉络", systemImage: "arrow.triangle.merge") {
+                                ForEach(targets) { target in
+                                    Button("\(target.name)（\(target.cards.count) 张）") {
+                                        coordinator.migrateTopicTag(from: group.name, to: target.name)
+                                        withAnimation(MonolithMotion.pillSpring(reduceMotion: reduceMotion)) {
+                                            selectedTopic = target.name
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
             .padding(.horizontal, 18)

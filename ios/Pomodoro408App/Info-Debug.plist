@@ -42,6 +42,10 @@
     </dict>
     <key>NSLocalNetworkUsageDescription</key>
     <string>用于在局域网内连接自建 Pomodoro408 同步后端进行调试。</string>
+    <key>NSCameraUsageDescription</key>
+    <string>用于拍摄学习笔记、教材或草稿纸，由 Sumi 自动识别并生成复习卡片。</string>
+    <key>NSPhotoLibraryUsageDescription</key>
+    <string>用于从相册选取学习笔记照片，由 Sumi 自动识别并生成复习卡片。</string>
     <key>UILaunchScreen</key>
     <dict/>
     <key>UISupportedInterfaceOrientations</key>

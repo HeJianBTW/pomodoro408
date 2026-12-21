@@ -50,15 +50,32 @@ public class PomodoroMcpTools {
     @Tool(name = "create_review_card", description = "Create an independent review card from notes without logging study time. Optional id is an idempotency UUID.")
     public CardSummary createReviewCard(
             String subject, String title,
-            @ToolParam(required = false) String topicTag,
+            @ToolParam(required = false, description = "Coarse category/thread name (e.g. '计网', '408 OS', '设计模式'), NOT the single-card title.") String topicTag,
             @ToolParam(required = false) String rawNote,
             @ToolParam(required = false) String reviewHtml,
             @ToolParam(required = false) String sourceSessionId,
             @ToolParam(required = false) String id) {
-        return execute(() -> CardSummary.from(
-                cards.create(new CreateCard(
-                id, sourceSessionId, parseRequiredEnum(Subject.class, subject, "subject"),
-                topicTag, title, rawNote, reviewHtml))));
+        return execute(() -> {
+            Subject parsedSubject = parseRequiredEnum(Subject.class, subject, "subject");
+            String normalizedTopic = normalizeMcpTopicTag(parsedSubject, title, topicTag);
+            return CardSummary.from(cards.create(new CreateCard(
+                    id, sourceSessionId, parsedSubject, normalizedTopic, title, rawNote, reviewHtml)));
+        });
+    }
+
+    private static String normalizeMcpTopicTag(Subject subject, String title, String topicTag) {
+        String trimmedTag = topicTag == null ? "" : topicTag.trim();
+        String trimmedTitle = title == null ? "" : title.trim();
+        if (subject != Subject.GENERAL && (trimmedTag.isEmpty() || trimmedTag.equals(trimmedTitle))) {
+            return switch (subject) {
+                case CN -> "计网";
+                case OS -> "408 OS";
+                case CO -> "计组";
+                case DS -> "数据结构";
+                case GENERAL -> trimmedTag.isEmpty() ? null : trimmedTag;
+            };
+        }
+        return topicTag;
     }
 
     @Tool(name = "list_review_cards", description = "List independent review card summaries without HTML. Page size 1..100.")

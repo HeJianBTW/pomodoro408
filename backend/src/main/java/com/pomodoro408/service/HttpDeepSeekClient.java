@@ -189,6 +189,80 @@ public class HttpDeepSeekClient implements DeepSeekClient {
         }
     }
 
+    @Override
+    public ChatResult extractNotesFromImages(
+            String systemPrompt, String userText, List<String> imageDataUrls, int maxTokens) {
+        AppProperties.DeepSeekProperties cfg = requireConfigured();
+        int clampedTokens = Math.max(512, Math.min(4096, maxTokens));
+
+        java.util.ArrayList<Map<String, Object>> userContent = new java.util.ArrayList<>();
+        userContent.add(Map.of("type", "text", "text", userText));
+        for (String dataUrl : imageDataUrls) {
+            userContent.add(Map.of("type", "image_url", "image_url", Map.of("url", dataUrl)));
+        }
+
+        java.util.LinkedHashMap<String, Object> payload = new java.util.LinkedHashMap<>();
+        payload.put("model", "deepseek-flash");
+        payload.put(
+                "messages",
+                List.of(
+                        Map.of("role", "system", "content", systemPrompt),
+                        Map.of("role", "user", "content", userContent)));
+        payload.put("thinking", Map.of("type", "disabled"));
+        payload.put("temperature", 0.2);
+        payload.put("max_tokens", clampedTokens);
+        payload.put("stream", false);
+
+        Duration timeout = Duration.ofSeconds(Math.max(45, cfg.getTimeoutSeconds()));
+        HttpClient httpClient = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(10))
+                .build();
+        JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(httpClient);
+        factory.setReadTimeout(timeout);
+
+        RestClient client = RestClient.builder()
+                .baseUrl(cfg.getBaseUrl())
+                .requestFactory(factory)
+                .defaultHeader(HttpHeaders.AUTHORIZATION, "Bearer " + cfg.getApiKey())
+                .defaultHeader(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
+                .build();
+
+        try {
+            DeepSeekApiResponse response = client.post()
+                    .uri("/chat/completions")
+                    .body(payload)
+                    .retrieve()
+                    .body(DeepSeekApiResponse.class);
+
+            if (response == null
+                    || response.choices() == null
+                    || response.choices().isEmpty()
+                    || response.choices().get(0).message() == null
+                    || response.choices().get(0).message().content() == null
+                    || response.choices().get(0).message().content().isBlank()) {
+                throw new ApiException(
+                        HttpStatus.BAD_GATEWAY,
+                        ErrorCode.AI_UPSTREAM_ERROR,
+                        "识图服务返回内容为空，请重试");
+            }
+            String answer = response.choices().get(0).message().content().trim();
+            String model = (response.model() == null || response.model().isBlank())
+                    ? "deepseek-flash"
+                    : response.model();
+            return new ChatResult(answer, model);
+        } catch (ApiException e) {
+            throw e;
+        } catch (RestClientResponseException e) {
+            throw mapUpstreamStatus(e.getStatusCode().value());
+        } catch (Exception e) {
+            log.warn("DeepSeek Vision request failed: {}", e.getClass().getSimpleName());
+            throw new ApiException(
+                    HttpStatus.BAD_GATEWAY,
+                    ErrorCode.AI_UPSTREAM_ERROR,
+                    "连接识图服务超时或失败，请稍后重试");
+        }
+    }
+
     private AppProperties.DeepSeekProperties requireConfigured() {
         AppProperties.DeepSeekProperties cfg = properties.getDeepseek();
         String apiKey = cfg.getApiKey();

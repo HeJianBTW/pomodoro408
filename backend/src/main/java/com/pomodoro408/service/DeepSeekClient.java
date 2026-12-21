@@ -21,6 +21,13 @@ public interface DeepSeekClient {
         return complete(messages);
     }
 
+    default ChatResult extractNotesFromImages(
+            String systemPrompt, String userText, List<String> imageDataUrls, int maxTokens) {
+        return complete(List.of(
+                new ChatMessage("system", systemPrompt),
+                new ChatMessage("user", userText)));
+    }
+
     default void stream(List<ChatMessage> messages, Consumer<String> onDelta) {
         ChatResult result = complete(messages);
         if (result != null && result.answer() != null && !result.answer().isEmpty()) {

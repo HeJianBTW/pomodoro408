@@ -101,6 +101,12 @@ final class TopicWeaveStore {
         errorByTopic[topicName] = message
     }
 
+    func invalidate(_ topicName: String) {
+        cache.removeValue(forKey: topicName)
+        errorByTopic.removeValue(forKey: topicName)
+        save()
+    }
+
     private func load() {
         guard let data = UserDefaults.standard.data(forKey: Self.storageKey),
               let decoded = try? JSONDecoder().decode([String: CachedTopicWeave].self, from: data) else {

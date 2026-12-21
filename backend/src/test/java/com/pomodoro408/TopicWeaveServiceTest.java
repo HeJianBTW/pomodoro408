@@ -16,6 +16,7 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
@@ -25,11 +26,15 @@ class TopicWeaveServiceTest {
     @Autowired
     TopicWeaveService topicWeaveService;
 
+    @Autowired
+    JdbcTemplate jdbcTemplate;
+
     @MockitoBean
     DeepSeekClient deepSeekClient;
 
     @Test
     void weavesCardsAndPreservesMissingCardWithoutDropping() {
+        jdbcTemplate.update("DELETE FROM topic_weave_cache");
         String mockJson = """
                 ```json
                 {

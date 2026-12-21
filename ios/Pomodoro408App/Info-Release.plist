@@ -22,6 +22,10 @@
     <string>$(CURRENT_PROJECT_VERSION)</string>
     <key>NSSupportsLiveActivities</key>
     <true/>
+    <key>NSCameraUsageDescription</key>
+    <string>用于拍摄学习笔记、教材或草稿纸，由 Sumi 自动识别并生成复习卡片。</string>
+    <key>NSPhotoLibraryUsageDescription</key>
+    <string>用于从相册选取学习笔记照片，由 Sumi 自动识别并生成复习卡片。</string>
     <key>CFBundleURLTypes</key>
     <array>
         <dict>

@@ -1,3 +1,4 @@
+import PhotosUI
 import Pomodoro408Core
 import SwiftData
 import SwiftUI
@@ -174,7 +175,15 @@ struct TimerTabView: View {
                     endedAt: summaryEndedAt,
                     note: $summaryNote,
                     errorMessage: $summaryError,
+                    isCloudConfigured: coordinator.isCloudConfigured,
                     autoGenerateCardsEnabled: coordinator.autoGenerateReviewCards && coordinator.isCloudConfigured,
+                    onExtractImages: { userNote, images in
+                        try await coordinator.extractNotesFromImages(
+                            topicName: activeTaskDisplayName,
+                            userNote: userNote,
+                            images: images
+                        )
+                    },
                     onSave: { noteToSave in
                         if let err = coordinator.finishStopwatch(summaryNote: noteToSave, endedAt: summaryEndedAt) {
                             summaryError = err
@@ -684,29 +693,47 @@ private struct ConditionalMatchedGeometry<ID: Hashable>: ViewModifier {
     }
 }
 
+private struct AttachedSummaryPhoto: Identifiable {
+    let id = UUID()
+    let image: UIImage
+}
+
 private struct SessionSummarySheet: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let taskName: String
     let elapsedSeconds: Int
     let startedAt: Date
     let endedAt: Date
     @Binding var note: String
     @Binding var errorMessage: String?
+    let isCloudConfigured: Bool
     let autoGenerateCardsEnabled: Bool
 
+    let onExtractImages: (String, [UIImage]) async throws -> String
     let onSave: (String?) -> Void
     let onDiscard: () -> Void
     let onContinue: () -> Void
 
+    @State private var attachedPhotos: [AttachedSummaryPhoto] = []
+    @State private var selectedPhotoItems: [PhotosPickerItem] = []
+    @State private var showCameraPicker = false
+    @State private var isExtractingImages = false
+
+    private let maxPhotos = 3
     private let quickTags = ["#写代码", "#调试", "#刷题", "#复盘", "#阅读"]
     private var isTooShort: Bool { elapsedSeconds < TimerEngine.minimumRecordableSeconds }
+    private var remainingPhotoSlots: Int { max(0, maxPhotos - attachedPhotos.count) }
+    private var hasTextOrPhotos: Bool {
+        !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachedPhotos.isEmpty
+    }
 
     var body: some View {
         NavigationStack {
             ZStack {
                 MonolithCanvasBackground()
 
-                VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 14) {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(isTooShort ? "本次计时不足 1 分钟" : "这段时间做了什么？")
                             .font(.title3.bold())
@@ -723,7 +750,6 @@ private struct SessionSummarySheet: View {
                             .foregroundStyle(.secondary)
                             .padding(16)
                             .frame(maxWidth: .infinity, alignment: .leading)
-
 
                         Spacer()
 
@@ -752,19 +778,131 @@ private struct SessionSummarySheet: View {
                             }
                         }
                     } else {
-                        ZStack(alignment: .topLeading) {
-                            if note.isEmpty {
-                                Text("随手记一句刚才推进了什么、解决了什么问题…（可留空）")
+                        // OpenAI / ChatGPT-style multimodal composer card
+                        VStack(alignment: .leading, spacing: 0) {
+                            if !attachedPhotos.isEmpty {
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(spacing: 10) {
+                                        ForEach(attachedPhotos) { item in
+                                            ZStack(alignment: .topTrailing) {
+                                                Image(uiImage: item.image)
+                                                    .resizable()
+                                                    .scaledToFill()
+                                                    .frame(width: 64, height: 64)
+                                                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                                    .overlay(
+                                                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                                            .stroke(Color.primary.opacity(0.12), lineWidth: 0.75)
+                                                    )
+
+                                                Button {
+                                                    removePhoto(item.id)
+                                                } label: {
+                                                    Image(systemName: "xmark")
+                                                        .font(.system(size: 9.5, weight: .bold))
+                                                        .foregroundStyle(.white)
+                                                        .frame(width: 20, height: 20)
+                                                        .background(Color.black.opacity(0.72), in: Circle())
+                                                }
+                                                .buttonStyle(.plain)
+                                                .disabled(isExtractingImages)
+                                                .offset(x: 5, y: -5)
+                                                .accessibilityLabel("移除照片")
+                                            }
+                                            .padding(.top, 5)
+                                            .padding(.trailing, 5)
+                                            .transition(
+                                                reduceMotion
+                                                    ? .opacity
+                                                    : .scale(scale: 0.85).combined(with: .opacity)
+                                            )
+                                        }
+                                    }
+                                    .padding(.horizontal, 14)
+                                    .padding(.top, 10)
+                                    .padding(.bottom, 6)
+                                }
+                            }
+
+                            ZStack(alignment: .topLeading) {
+                                if note.isEmpty {
+                                    Text(
+                                        attachedPhotos.isEmpty
+                                            ? "随手记一句刚才学了什么，或拍下笔记让 Sumi 帮你整理…"
+                                            : "可补充一句你的理解或卡壳点（选填）…"
+                                    )
                                     .font(.body)
                                     .foregroundStyle(.secondary.opacity(0.75))
                                     .padding(.horizontal, 14)
-                                    .padding(.vertical, 14)
+                                    .padding(.vertical, 12)
+                                }
+                                TextEditor(text: $note)
+                                    .scrollContentBackground(.hidden)
+                                    .font(.body)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .frame(minHeight: attachedPhotos.isEmpty ? 110 : 76, maxHeight: 148)
+                                    .disabled(isExtractingImages)
                             }
-                            TextEditor(text: $note)
-                                .scrollContentBackground(.hidden)
-                                .font(.body)
-                                .padding(10)
-                                .frame(minHeight: 120, maxHeight: 160)
+
+                            Divider()
+                                .overlay(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.06))
+                                .padding(.horizontal, 12)
+
+                            // Bottom composer bar: Camera + Photo Library + count
+                            HStack(spacing: 8) {
+                                Button {
+                                    if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                                        showCameraPicker = true
+                                    } else {
+                                        errorMessage = "当前设备不支持相机，请使用右侧相册选取照片"
+                                    }
+                                } label: {
+                                    Label("拍笔记", systemImage: "camera")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.primary)
+                                        .padding(.horizontal, 11)
+                                        .padding(.vertical, 7)
+                                        .monolithGlassCapsule(interactive: true)
+                                }
+                                .buttonStyle(MonolithPressButtonStyle())
+                                .disabled(isExtractingImages || remainingPhotoSlots == 0 || !isCloudConfigured)
+                                .opacity((remainingPhotoSlots == 0 || !isCloudConfigured) ? 0.45 : 1)
+
+                                PhotosPicker(
+                                    selection: $selectedPhotoItems,
+                                    maxSelectionCount: max(1, remainingPhotoSlots),
+                                    matching: .images
+                                ) {
+                                    Label("相册", systemImage: "photo.on.rectangle")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.primary)
+                                        .padding(.horizontal, 11)
+                                        .padding(.vertical, 7)
+                                        .monolithGlassCapsule(interactive: true)
+                                }
+                                .buttonStyle(MonolithPressButtonStyle())
+                                .disabled(isExtractingImages || remainingPhotoSlots == 0 || !isCloudConfigured)
+                                .opacity((remainingPhotoSlots == 0 || !isCloudConfigured) ? 0.45 : 1)
+
+                                Spacer(minLength: 4)
+
+                                if !isCloudConfigured {
+                                    Text("配置云端后可识图")
+                                        .font(.caption2)
+                                        .foregroundStyle(.tertiary)
+                                } else if !attachedPhotos.isEmpty {
+                                    Text("\(attachedPhotos.count)/\(maxPhotos) 张")
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                } else {
+                                    Text("最多 3 张")
+                                        .font(.caption2)
+                                        .foregroundStyle(.tertiary)
+                                }
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 10)
                         }
                         .monolithGlassCard(cornerRadius: 20)
 
@@ -784,6 +922,7 @@ private struct SessionSummarySheet: View {
                                     .foregroundStyle(.primary)
                                     .monolithGlassCapsule(interactive: true)
                                     .buttonStyle(.plain)
+                                    .disabled(isExtractingImages)
                                 }
                             }
                         }
@@ -798,18 +937,28 @@ private struct SessionSummarySheet: View {
 
                         VStack(spacing: 10) {
                             Button {
-                                onSave(note)
+                                handleSaveTapped()
                             } label: {
-                                Text("完成保存")
-                                    .font(.headline)
-                                    .frame(maxWidth: .infinity)
-                                    .frame(height: 52)
-                                    .foregroundStyle(colorScheme == .dark ? Color.black : Color.white)
-                                    .background(
-                                        Capsule().fill(colorScheme == .dark ? Color.white : Color(red: 0.09, green: 0.09, blue: 0.11))
-                                    )
+                                HStack(spacing: 8) {
+                                    if isExtractingImages {
+                                        ProgressView()
+                                            .tint(colorScheme == .dark ? Color.black : Color.white)
+                                        Text("Sumi 正在读图整理…")
+                                            .font(.headline)
+                                    } else {
+                                        Text(attachedPhotos.isEmpty ? "完成保存" : "识图并保存")
+                                            .font(.headline)
+                                    }
+                                }
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 52)
+                                .foregroundStyle(colorScheme == .dark ? Color.black : Color.white)
+                                .background(
+                                    Capsule().fill(colorScheme == .dark ? Color.white : Color(red: 0.09, green: 0.09, blue: 0.11))
+                                )
                             }
                             .buttonStyle(.plain)
+                            .disabled(isExtractingImages)
 
                             HStack {
                                 Button("继续计时") {
@@ -817,6 +966,7 @@ private struct SessionSummarySheet: View {
                                 }
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
+                                .disabled(isExtractingImages)
 
                                 Spacer()
 
@@ -825,17 +975,20 @@ private struct SessionSummarySheet: View {
                                 }
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
+                                .disabled(isExtractingImages)
                             }
                             .padding(.horizontal, 6)
 
                             Text(
-                                autoGenerateCardsEnabled && !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                    ? "保存后将自动上传并生成图文复习卡"
+                                autoGenerateCardsEnabled && hasTextOrPhotos
+                                    ? (attachedPhotos.isEmpty
+                                        ? "保存后将自动上传并生成图文复习卡"
+                                        : "将自动识别照片笔记，上传并生成图文复习卡")
                                     : "保存后将自动静默上传云端"
                             )
-                                .font(.caption2)
-                                .foregroundStyle(.tertiary)
-                                .padding(.top, 2)
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                            .padding(.top, 2)
                         }
                     }
                 }
@@ -843,6 +996,106 @@ private struct SessionSummarySheet: View {
             }
         }
         .presentationDragIndicator(.visible)
+        .interactiveDismissDisabled(isExtractingImages)
+        .onChange(of: selectedPhotoItems) { _, newItems in
+            guard !newItems.isEmpty else { return }
+            let itemsToLoad = newItems
+            selectedPhotoItems = []
+            Task {
+                await loadPickedPhotos(itemsToLoad)
+            }
+        }
+        .fullScreenCover(isPresented: $showCameraPicker) {
+            SummaryCameraPicker { image in
+                showCameraPicker = false
+                if let image {
+                    appendPhoto(image)
+                }
+            }
+            .ignoresSafeArea()
+        }
+    }
+
+    private func appendPhoto(_ image: UIImage) {
+        guard attachedPhotos.count < maxPhotos else { return }
+        errorMessage = nil
+        withAnimation(reduceMotion ? .easeInOut(duration: 0.15) : .spring(response: 0.34, dampingFraction: 0.82)) {
+            attachedPhotos.append(AttachedSummaryPhoto(image: image))
+        }
+    }
+
+    private func removePhoto(_ id: UUID) {
+        withAnimation(reduceMotion ? .easeInOut(duration: 0.15) : .spring(response: 0.30, dampingFraction: 0.84)) {
+            attachedPhotos.removeAll { $0.id == id }
+        }
+    }
+
+    private func loadPickedPhotos(_ items: [PhotosPickerItem]) async {
+        for item in items {
+            guard attachedPhotos.count < maxPhotos else { break }
+            if let data = try? await item.loadTransferable(type: Data.self),
+               let image = UIImage(data: data) {
+                appendPhoto(image)
+            }
+        }
+    }
+
+    private func handleSaveTapped() {
+        if attachedPhotos.isEmpty {
+            onSave(note)
+            return
+        }
+        errorMessage = nil
+        isExtractingImages = true
+        let images = attachedPhotos.map(\.image)
+        let typedNote = note
+        Task {
+            do {
+                let combined = try await onExtractImages(typedNote, images)
+                isExtractingImages = false
+                onSave(combined)
+            } catch {
+                isExtractingImages = false
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+}
+
+private struct SummaryCameraPicker: UIViewControllerRepresentable {
+    let onPicked: (UIImage?) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onPicked: onPicked)
+    }
+
+    func makeUIViewController(context: Context) -> UIImagePickerController {
+        let picker = UIImagePickerController()
+        picker.sourceType = .camera
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: UIImagePickerController, context: Context) {}
+
+    final class Coordinator: NSObject, UINavigationControllerDelegate, UIImagePickerControllerDelegate {
+        let onPicked: (UIImage?) -> Void
+
+        init(onPicked: @escaping (UIImage?) -> Void) {
+            self.onPicked = onPicked
+        }
+
+        func imagePickerController(
+            _ picker: UIImagePickerController,
+            didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]
+        ) {
+            let image = info[.originalImage] as? UIImage
+            onPicked(image)
+        }
+
+        func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
+            onPicked(nil)
+        }
     }
 }
 
