@@ -177,15 +177,12 @@ struct TimerTabView: View {
                     errorMessage: $summaryError,
                     isCloudConfigured: coordinator.isCloudConfigured,
                     autoGenerateCardsEnabled: coordinator.autoGenerateReviewCards && coordinator.isCloudConfigured,
-                    onExtractImages: { userNote, images in
-                        try await coordinator.extractNotesFromImages(
-                            topicName: activeTaskDisplayName,
-                            userNote: userNote,
-                            images: images
-                        )
-                    },
-                    onSave: { noteToSave in
-                        if let err = coordinator.finishStopwatch(summaryNote: noteToSave, endedAt: summaryEndedAt) {
+                    onSave: { noteToSave, images in
+                        if let err = coordinator.finishStopwatch(
+                            summaryNote: noteToSave,
+                            attachedImages: images,
+                            endedAt: summaryEndedAt
+                        ) {
                             summaryError = err
                         } else {
                             summaryNote = ""
@@ -714,15 +711,13 @@ private struct SessionSummarySheet: View {
     let isCloudConfigured: Bool
     let autoGenerateCardsEnabled: Bool
 
-    let onExtractImages: (String, [UIImage]) async throws -> String
-    let onSave: (String?) -> Void
+    let onSave: (String?, [UIImage]) -> Void
     let onDiscard: () -> Void
     let onContinue: () -> Void
 
     @State private var attachedPhotos: [AttachedSummaryPhoto] = []
     @State private var selectedPhotoItems: [PhotosPickerItem] = []
     @State private var showCameraPicker = false
-    @State private var isExtractingImages = false
 
     private let maxPhotos = 3
     private let quickTags = ["#写代码", "#调试", "#刷题", "#复盘", "#阅读"]
@@ -809,7 +804,6 @@ private struct SessionSummarySheet: View {
                                                         .background(Color.black.opacity(0.72), in: Circle())
                                                 }
                                                 .buttonStyle(.plain)
-                                                .disabled(isExtractingImages)
                                                 .offset(x: 5, y: -5)
                                                 .accessibilityLabel("移除照片")
                                             }
@@ -846,7 +840,6 @@ private struct SessionSummarySheet: View {
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 6)
                                     .frame(minHeight: attachedPhotos.isEmpty ? 110 : 76, maxHeight: 148)
-                                    .disabled(isExtractingImages)
                             }
 
                             Divider()
@@ -870,7 +863,7 @@ private struct SessionSummarySheet: View {
                                         .monolithGlassCapsule(interactive: true)
                                 }
                                 .buttonStyle(MonolithPressButtonStyle())
-                                .disabled(isExtractingImages || remainingPhotoSlots == 0 || !isCloudConfigured)
+                                .disabled(remainingPhotoSlots == 0 || !isCloudConfigured)
                                 .opacity((remainingPhotoSlots == 0 || !isCloudConfigured) ? 0.45 : 1)
 
                                 PhotosPicker(
@@ -886,7 +879,7 @@ private struct SessionSummarySheet: View {
                                 }
                                 .monolithGlassCapsule(interactive: true)
                                 .buttonStyle(MonolithPressButtonStyle())
-                                .disabled(isExtractingImages || remainingPhotoSlots == 0 || !isCloudConfigured)
+                                .disabled(remainingPhotoSlots == 0 || !isCloudConfigured)
                                 .opacity((remainingPhotoSlots == 0 || !isCloudConfigured) ? 0.45 : 1)
 
                                 Spacer(minLength: 4)
@@ -926,7 +919,6 @@ private struct SessionSummarySheet: View {
                                     .foregroundStyle(.primary)
                                     .monolithGlassCapsule(interactive: true)
                                     .buttonStyle(.plain)
-                                    .disabled(isExtractingImages)
                                 }
                             }
                         }
@@ -941,28 +933,18 @@ private struct SessionSummarySheet: View {
 
                         VStack(spacing: 10) {
                             Button {
-                                handleSaveTapped()
+                                onSave(note, attachedPhotos.map(\.image))
                             } label: {
-                                HStack(spacing: 8) {
-                                    if isExtractingImages {
-                                        ProgressView()
-                                            .tint(colorScheme == .dark ? Color.black : Color.white)
-                                        Text("Sumi 正在读图整理…")
-                                            .font(.headline)
-                                    } else {
-                                        Text(attachedPhotos.isEmpty ? "完成保存" : "识图并保存")
-                                            .font(.headline)
-                                    }
-                                }
-                                .frame(maxWidth: .infinity)
-                                .frame(height: 52)
-                                .foregroundStyle(colorScheme == .dark ? Color.black : Color.white)
-                                .background(
-                                    Capsule().fill(colorScheme == .dark ? Color.white : Color(red: 0.09, green: 0.09, blue: 0.11))
-                                )
+                                Text(attachedPhotos.isEmpty ? "完成保存" : "发送并保存")
+                                    .font(.headline)
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 52)
+                                    .foregroundStyle(colorScheme == .dark ? Color.black : Color.white)
+                                    .background(
+                                        Capsule().fill(colorScheme == .dark ? Color.white : Color(red: 0.09, green: 0.09, blue: 0.11))
+                                    )
                             }
                             .buttonStyle(.plain)
-                            .disabled(isExtractingImages)
 
                             HStack {
                                 Button("继续计时") {
@@ -970,16 +952,14 @@ private struct SessionSummarySheet: View {
                                 }
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
-                                .disabled(isExtractingImages)
 
                                 Spacer()
 
                                 Button("跳过总结直接保存") {
-                                    onSave(nil)
+                                    onSave(nil, [])
                                 }
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
-                                .disabled(isExtractingImages)
                             }
                             .padding(.horizontal, 6)
 
@@ -987,7 +967,7 @@ private struct SessionSummarySheet: View {
                                 autoGenerateCardsEnabled && hasTextOrPhotos
                                     ? (attachedPhotos.isEmpty
                                         ? "保存后将自动上传并生成图文复习卡"
-                                        : "将自动识别照片笔记，上传并生成图文复习卡")
+                                        : "发送后立即关闭，后台自动识图并生成图文复习卡")
                                     : "保存后将自动静默上传云端"
                             )
                             .font(.caption2)
@@ -1000,7 +980,6 @@ private struct SessionSummarySheet: View {
             }
         }
         .presentationDragIndicator(.visible)
-        .interactiveDismissDisabled(isExtractingImages)
         .onChange(of: selectedPhotoItems) { _, newItems in
             guard !newItems.isEmpty else { return }
             let itemsToLoad = newItems
@@ -1040,27 +1019,6 @@ private struct SessionSummarySheet: View {
             if let data = try? await item.loadTransferable(type: Data.self),
                let image = UIImage(data: data) {
                 appendPhoto(image)
-            }
-        }
-    }
-
-    private func handleSaveTapped() {
-        if attachedPhotos.isEmpty {
-            onSave(note)
-            return
-        }
-        errorMessage = nil
-        isExtractingImages = true
-        let images = attachedPhotos.map(\.image)
-        let typedNote = note
-        Task {
-            do {
-                let combined = try await onExtractImages(typedNote, images)
-                isExtractingImages = false
-                onSave(combined)
-            } catch {
-                isExtractingImages = false
-                errorMessage = error.localizedDescription
             }
         }
     }

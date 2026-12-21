@@ -488,23 +488,46 @@ final class AppCoordinator {
     }
 
     @discardableResult
-    func finishStopwatch(summaryNote: String?, endedAt: Date? = nil) -> String? {
+    func finishStopwatch(
+        summaryNote: String?,
+        attachedImages: [UIImage] = [],
+        endedAt: Date? = nil
+    ) -> String? {
         guard let current = activeTimer else {
             return "当前没有进行中的计时"
         }
         let trimmedNote = summaryNote?.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanNote = (trimmedNote?.isEmpty == false) ? trimmedNote : nil
+        let hasPhotos = !attachedImages.isEmpty
+        let initialNote = hasPhotos ? (cleanNote ?? "（Sumi 正在后台整理照片笔记…）") : cleanNote
+        let topicName = CustomTaskResolver.displayName(topicTag: current.topicTag, subject: current.subject)
+
         do {
-            switch try timerEngine.finishEarly(current, note: cleanNote, endedAt: endedAt) {
+            switch try timerEngine.finishEarly(current, note: initialNote, endedAt: endedAt) {
             case .settled(let session):
                 try settleSessionAtomically(session)
-                let willAutoGenerate = (cleanNote != nil && autoGenerateReviewCards && isCloudConfigured)
-                lastStatusMessage = willAutoGenerate
-                    ? "已保存 \(MonolithDurationFormatter.compactChinese(seconds: session.actualSeconds))，正在生成复习卡"
-                    : "已保存 \(MonolithDurationFormatter.compactChinese(seconds: session.actualSeconds))，正在自动同步"
-                triggerAutoSync()
-                if willAutoGenerate {
-                    scheduleAutoCardRefreshPull()
+                if hasPhotos {
+                    lastStatusMessage = "已保存 \(MonolithDurationFormatter.compactChinese(seconds: session.actualSeconds))，Sumi 正在后台整理照片"
+                    let sessionId = session.id
+                    let userTypedNote = cleanNote ?? ""
+                    let photosToProcess = Array(attachedImages.prefix(3))
+                    Task { @MainActor [weak self] in
+                        await self?.processSessionPhotosInBackground(
+                            sessionId: sessionId,
+                            topicName: topicName,
+                            userNote: userTypedNote,
+                            images: photosToProcess
+                        )
+                    }
+                } else {
+                    let willAutoGenerate = (cleanNote != nil && autoGenerateReviewCards && isCloudConfigured)
+                    lastStatusMessage = willAutoGenerate
+                        ? "已保存 \(MonolithDurationFormatter.compactChinese(seconds: session.actualSeconds))，正在生成复习卡"
+                        : "已保存 \(MonolithDurationFormatter.compactChinese(seconds: session.actualSeconds))，正在自动同步"
+                    triggerAutoSync()
+                    if willAutoGenerate {
+                        scheduleAutoCardRefreshPull()
+                    }
                 }
                 return nil
             case .discardedTooShort:
@@ -515,6 +538,50 @@ final class AppCoordinator {
         } catch {
             return "保存失败：\(error.localizedDescription)"
         }
+    }
+
+    private func processSessionPhotosInBackground(
+        sessionId: String,
+        topicName: String,
+        userNote: String,
+        images: [UIImage]
+    ) async {
+        do {
+            let combined = try await extractNotesFromImages(
+                topicName: topicName,
+                userNote: userNote,
+                images: images
+            )
+            updateLocalSessionNoteAfterPhotoExtract(sessionId: sessionId, newNote: combined)
+            let willAutoGenerate = autoGenerateReviewCards && isCloudConfigured
+            lastStatusMessage = willAutoGenerate
+                ? "照片笔记已整理，正在同步并生成复习卡"
+                : "照片笔记已整理并同步"
+            triggerAutoSync()
+            if willAutoGenerate {
+                scheduleAutoCardRefreshPull()
+            }
+        } catch {
+            let fallbackNote = userNote.trimmingCharacters(in: .whitespacesAndNewlines)
+            updateLocalSessionNoteAfterPhotoExtract(
+                sessionId: sessionId,
+                newNote: fallbackNote.isEmpty ? nil : fallbackNote
+            )
+            lastStatusMessage = "照片识别失败，已先同步文字记录"
+            triggerAutoSync()
+        }
+    }
+
+    private func updateLocalSessionNoteAfterPhotoExtract(sessionId: String, newNote: String?) {
+        let descriptor = FetchDescriptor<LocalStudySession>(predicate: #Predicate { $0.id == sessionId })
+        guard let local = try? modelContext.fetch(descriptor).first else { return }
+        local.note = newNote
+        if let now = try? UtcTimestamp.format(Date()) {
+            local.updatedAt = now
+        }
+        local.localRevision += 1
+        local.syncState = .PENDING
+        try? modelContext.save()
     }
 
     func discardActiveTimer() {
