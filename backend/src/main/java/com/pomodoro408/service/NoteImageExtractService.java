@@ -2,15 +2,27 @@ package com.pomodoro408.service;
 
 import com.pomodoro408.api.ApiException;
 import com.pomodoro408.api.ErrorCode;
+import com.pomodoro408.domain.StudySessionDto;
+import com.pomodoro408.domain.UtcTime;
+import com.pomodoro408.repository.StudySessionRepository;
+import com.pomodoro408.repository.SyncSequenceRepository;
+import com.pomodoro408.security.UserContext;
 import com.pomodoro408.service.DeepSeekClient.ChatResult;
+import com.pomodoro408.service.SyncService.SyncRequest;
+import com.pomodoro408.service.SyncService.SyncSessionItem;
+import jakarta.annotation.PreDestroy;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @Service
 public class NoteImageExtractService {
@@ -34,37 +46,130 @@ public class NoteImageExtractService {
 
     private final DeepSeekClient deepSeekClient;
     private final AiUsageService aiUsageService;
+    private final SyncService syncService;
+    private final StudySessionRepository studySessionRepository;
+    private final SyncSequenceRepository syncSequenceRepository;
+    private final AutoReviewCardService autoReviewCardService;
+    private final TransactionTemplate transactions;
+
+    private final ExecutorService executor = Executors.newFixedThreadPool(2, r -> {
+        Thread t = new Thread(r, "photo-note-extract");
+        t.setDaemon(true);
+        return t;
+    });
 
     @Autowired
-    public NoteImageExtractService(DeepSeekClient deepSeekClient, AiUsageService aiUsageService) {
+    public NoteImageExtractService(
+            DeepSeekClient deepSeekClient,
+            AiUsageService aiUsageService,
+            SyncService syncService,
+            StudySessionRepository studySessionRepository,
+            SyncSequenceRepository syncSequenceRepository,
+            AutoReviewCardService autoReviewCardService,
+            TransactionTemplate transactions) {
         this.deepSeekClient = deepSeekClient;
         this.aiUsageService = aiUsageService;
+        this.syncService = syncService;
+        this.studySessionRepository = studySessionRepository;
+        this.syncSequenceRepository = syncSequenceRepository;
+        this.autoReviewCardService = autoReviewCardService;
+        this.transactions = transactions;
     }
 
     public NoteImageExtractService(DeepSeekClient deepSeekClient) {
-        this(deepSeekClient, null);
+        this(deepSeekClient, null, null, null, null, null, null);
+    }
+
+    @PreDestroy
+    public void shutdown() {
+        executor.shutdownNow();
     }
 
     public record ExtractRequest(String topicName, String userNote, List<String> images) {}
 
     public record ExtractResponse(String extractedText, String combinedNote, String model) {}
 
+    public record SubmitWithPhotosRequest(
+            SyncSessionItem session,
+            String topicName,
+            String userNote,
+            List<String> images,
+            Boolean autoGenerateCards) {}
+
+    public record SubmitWithPhotosResponse(boolean accepted, String sessionId) {}
+
+    public SubmitWithPhotosResponse submitWithPhotos(SubmitWithPhotosRequest request) {
+        if (request == null || request.session() == null || request.session().id() == null || request.session().id().isBlank()) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, ErrorCode.VALIDATION_ERROR, "专注记录数据无效");
+        }
+        List<String> validImages = validateImages(request.images());
+        boolean autoGenerate = request.autoGenerateCards() == null || request.autoGenerateCards();
+
+        // 1. Persist the session immediately with autoGenerateCards=false so we don't trigger premature card generation
+        syncService.sync(new SyncRequest(0L, List.of(), List.of(request.session()), null, List.of(), false));
+
+        String sessionId = request.session().id().trim();
+        String topicName = request.topicName() != null && !request.topicName().isBlank()
+                ? request.topicName().trim()
+                : (request.session().topicTag() == null ? "" : request.session().topicTag().trim());
+        String userNote = request.userNote() != null
+                ? request.userNote().trim()
+                : (request.session().note() == null ? "" : request.session().note().trim());
+        String userId = UserContext.currentUserId();
+
+        // 2. Run Vision extraction -> DB update -> AutoReviewCardService completely server-side
+        executor.submit(() -> UserContext.runAs(userId, () -> processSessionPhotosOnServer(
+                sessionId, topicName, userNote, validImages, autoGenerate)));
+
+        return new SubmitWithPhotosResponse(true, sessionId);
+    }
+
+    private void processSessionPhotosOnServer(
+            String sessionId,
+            String topicName,
+            String userNote,
+            List<String> validImages,
+            boolean autoGenerate) {
+        try {
+            ExtractResponse extracted = extract(new ExtractRequest(topicName, userNote, validImages));
+            StudySessionDto updated = transactions.execute(status -> {
+                Optional<StudySessionDto> latestOpt = studySessionRepository.findActiveById(sessionId);
+                if (latestOpt.isEmpty()) {
+                    return null;
+                }
+                StudySessionDto next = latestOpt.get()
+                        .withNote(extracted.combinedNote(), UtcTime.nowString(), syncSequenceRepository.nextSeq());
+                studySessionRepository.update(next);
+                return next;
+            });
+            if (updated != null && autoGenerate && autoReviewCardService != null) {
+                autoReviewCardService.enqueueIfEligible(updated);
+            }
+        } catch (Exception ex) {
+            log.warn("Server-side photo note extraction failed for session {}: {}", sessionId, ex.getMessage());
+            // Fallback: if user typed text, still restore clean userNote and trigger card generation
+            StudySessionDto fallback = transactions.execute(status -> {
+                Optional<StudySessionDto> latestOpt = studySessionRepository.findActiveById(sessionId);
+                if (latestOpt.isEmpty()) {
+                    return null;
+                }
+                String cleanFallback = userNote.isEmpty() ? null : userNote;
+                StudySessionDto next = latestOpt.get()
+                        .withNote(cleanFallback, UtcTime.nowString(), syncSequenceRepository.nextSeq());
+                studySessionRepository.update(next);
+                return next;
+            });
+            if (fallback != null && autoGenerate && autoReviewCardService != null) {
+                autoReviewCardService.enqueueIfEligible(fallback);
+            }
+        }
+    }
+
     public ExtractResponse extract(ExtractRequest request) {
-        if (request == null || request.images() == null || request.images().isEmpty()) {
+        if (request == null) {
             throw new ApiException(HttpStatus.BAD_REQUEST, ErrorCode.VALIDATION_ERROR, "请至少上传 1 张学习笔记照片");
         }
-        if (request.images().size() > MAX_IMAGES) {
-            throw new ApiException(HttpStatus.BAD_REQUEST, ErrorCode.VALIDATION_ERROR, "单次最多支持识别 " + MAX_IMAGES + " 张照片");
-        }
-
-        List<String> validImages = new ArrayList<>();
-        for (String raw : request.images()) {
-            String trimmed = raw == null ? "" : raw.trim();
-            if (trimmed.isEmpty() || trimmed.length() > MAX_DATA_URL_LENGTH || !IMAGE_DATA_URL.matcher(trimmed).matches()) {
-                throw new ApiException(HttpStatus.BAD_REQUEST, ErrorCode.VALIDATION_ERROR, "图片格式无效或体积过大");
-            }
-            validImages.add(trimmed);
-        }
+        List<String> validImages = validateImages(request.images());
 
         String topic = request.topicName() == null ? "" : request.topicName().trim();
         String userNote = request.userNote() == null ? "" : request.userNote().trim();
@@ -101,5 +206,23 @@ public class NoteImageExtractService {
                 result.model(),
                 System.currentTimeMillis() - startedAt);
         return new ExtractResponse(extracted, combined, result.model());
+    }
+
+    private List<String> validateImages(List<String> rawImages) {
+        if (rawImages == null || rawImages.isEmpty()) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, ErrorCode.VALIDATION_ERROR, "请至少上传 1 张学习笔记照片");
+        }
+        if (rawImages.size() > MAX_IMAGES) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, ErrorCode.VALIDATION_ERROR, "单次最多支持识别 " + MAX_IMAGES + " 张照片");
+        }
+        List<String> validImages = new ArrayList<>();
+        for (String raw : rawImages) {
+            String trimmed = raw == null ? "" : raw.trim();
+            if (trimmed.isEmpty() || trimmed.length() > MAX_DATA_URL_LENGTH || !IMAGE_DATA_URL.matcher(trimmed).matches()) {
+                throw new ApiException(HttpStatus.BAD_REQUEST, ErrorCode.VALIDATION_ERROR, "图片格式无效或体积过大");
+            }
+            validImages.add(trimmed);
+        }
+        return validImages;
     }
 }

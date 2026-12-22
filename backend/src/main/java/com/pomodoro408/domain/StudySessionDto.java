@@ -30,6 +30,13 @@ public record StudySessionDto(
                 seq, deletedAt, reviewHtml, reviewStatus, reviewCount, lastReviewedAt);
     }
 
+    public StudySessionDto withNote(String newNote, String now, long seq) {
+        return new StudySessionDto(
+                id, subject, topicTag, taskId, mode, status, plannedMinutes, actualSeconds,
+                startedAt, endedAt, interruptReason, newNote, source, createdAt, now,
+                seq, deletedAt, reviewHtml, reviewStatus, reviewCount, lastReviewedAt);
+    }
+
     public StudySessionDto softDeleted(String now, long seq) {
         return new StudySessionDto(
                 id, subject, topicTag, taskId, mode, status, plannedMinutes, actualSeconds,

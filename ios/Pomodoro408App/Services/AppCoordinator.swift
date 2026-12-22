@@ -507,13 +507,12 @@ final class AppCoordinator {
             case .settled(let session):
                 try settleSessionAtomically(session)
                 if hasPhotos {
-                    lastStatusMessage = "已保存 \(MonolithDurationFormatter.compactChinese(seconds: session.actualSeconds))，Sumi 正在后台整理照片"
-                    let sessionId = session.id
+                    lastStatusMessage = "已保存 \(MonolithDurationFormatter.compactChinese(seconds: session.actualSeconds))，正在上传照片到云端"
                     let userTypedNote = cleanNote ?? ""
                     let photosToProcess = Array(attachedImages.prefix(3))
                     Task { @MainActor [weak self] in
-                        await self?.processSessionPhotosInBackground(
-                            sessionId: sessionId,
+                        await self?.submitSessionWithPhotosToCloud(
+                            session: session,
                             topicName: topicName,
                             userNote: userTypedNote,
                             images: photosToProcess
@@ -540,47 +539,111 @@ final class AppCoordinator {
         }
     }
 
-    private func processSessionPhotosInBackground(
-        sessionId: String,
+    private struct SubmitSessionWithPhotosPayload: Encodable {
+        let session: StudySessionDTO
+        let topicName: String
+        let userNote: String
+        let images: [String]
+        let autoGenerateCards: Bool
+    }
+
+    private func submitSessionWithPhotosToCloud(
+        session: StudySessionDTO,
         topicName: String,
         userNote: String,
         images: [UIImage]
     ) async {
-        do {
-            let combined = try await extractNotesFromImages(
-                topicName: topicName,
-                userNote: userNote,
-                images: images
-            )
-            updateLocalSessionNoteAfterPhotoExtract(sessionId: sessionId, newNote: combined)
-            let willAutoGenerate = autoGenerateReviewCards && isCloudConfigured
-            lastStatusMessage = willAutoGenerate
-                ? "照片笔记已整理，正在同步并生成复习卡"
-                : "照片笔记已整理并同步"
-            triggerAutoSync()
-            if willAutoGenerate {
-                scheduleAutoCardRefreshPull()
+        // Request ~30s iOS background execution time so locking the phone right after tapping Send still finishes the 1-second upload.
+        var bgTaskId: UIBackgroundTaskIdentifier = .invalid
+        bgTaskId = UIApplication.shared.beginBackgroundTask(withName: "SubmitSessionPhotos") {
+            if bgTaskId != .invalid {
+                UIApplication.shared.endBackgroundTask(bgTaskId)
+                bgTaskId = .invalid
             }
+        }
+        defer {
+            if bgTaskId != .invalid {
+                UIApplication.shared.endBackgroundTask(bgTaskId)
+                bgTaskId = .invalid
+            }
+        }
+
+        let normalizedBase = Self.normalizeServerURL(serverBaseURLString)
+        let token = KeychainTokenStore.loadToken().trimmingCharacters(in: .whitespacesAndNewlines)
+        let dataURLs = images.prefix(3).compactMap { Self.compressImageToDataURL($0) }
+        guard !normalizedBase.isEmpty, !token.isEmpty, !dataURLs.isEmpty,
+              let url = URL(string: "\(normalizedBase)/api/v1/notes/submit-with-photos") else {
+            let fallbackNote = userNote.trimmingCharacters(in: .whitespacesAndNewlines)
+            updateLocalSessionNoteAfterPhotoExtract(
+                sessionId: session.id,
+                newNote: fallbackNote.isEmpty ? nil : fallbackNote,
+                markSynced: false
+            )
+            triggerAutoSync()
+            return
+        }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 35
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+
+        let payload = SubmitSessionWithPhotosPayload(
+            session: session,
+            topicName: topicName,
+            userNote: userNote,
+            images: dataURLs,
+            autoGenerateCards: autoGenerateReviewCards
+        )
+
+        do {
+            request.httpBody = try JSONEncoder().encode(payload)
+            let (_, response): (Data, URLResponse)
+            do {
+                (_, response) = try await URLSession.shared.data(for: request)
+            } catch let err as URLError where err.code == .timedOut || err.code == .networkConnectionLost || err.code == .cannotConnectToHost {
+                try? await Task.sleep(for: .milliseconds(600))
+                (_, response) = try await URLSession.shared.data(for: request)
+            }
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                throw CardQaError.network("云端接收照片失败")
+            }
+            // Server now owns Vision extraction + card generation! Mark local session synced so we don't overwrite server's upcoming note.
+            updateLocalSessionNoteAfterPhotoExtract(
+                sessionId: session.id,
+                newNote: session.note,
+                markSynced: true
+            )
+            lastStatusMessage = autoGenerateReviewCards
+                ? "照片已发往云端，后台识图并生成复习卡中"
+                : "照片已发往云端，后台识图中"
+            scheduleAutoCardRefreshPull()
         } catch {
             let fallbackNote = userNote.trimmingCharacters(in: .whitespacesAndNewlines)
             updateLocalSessionNoteAfterPhotoExtract(
-                sessionId: sessionId,
-                newNote: fallbackNote.isEmpty ? nil : fallbackNote
+                sessionId: session.id,
+                newNote: fallbackNote.isEmpty ? nil : fallbackNote,
+                markSynced: false
             )
-            lastStatusMessage = "照片识别失败，已先同步文字记录"
+            lastStatusMessage = "照片上传失败，已先同步文字记录"
             triggerAutoSync()
         }
     }
 
-    private func updateLocalSessionNoteAfterPhotoExtract(sessionId: String, newNote: String?) {
+    private func updateLocalSessionNoteAfterPhotoExtract(sessionId: String, newNote: String?, markSynced: Bool) {
         let descriptor = FetchDescriptor<LocalStudySession>(predicate: #Predicate { $0.id == sessionId })
         guard let local = try? modelContext.fetch(descriptor).first else { return }
         local.note = newNote
         if let now = try? UtcTimestamp.format(Date()) {
             local.updatedAt = now
         }
-        local.localRevision += 1
-        local.syncState = .PENDING
+        if markSynced {
+            local.syncState = .SYNCED
+        } else {
+            local.localRevision += 1
+            local.syncState = .PENDING
+        }
         try? modelContext.save()
     }
 
@@ -734,7 +797,8 @@ final class AppCoordinator {
     private func scheduleAutoCardRefreshPull() {
         autoCardPullTask?.cancel()
         autoCardPullTask = Task { [weak self] in
-            for delay in [12, 16] {
+            // Pulls at ~15s (extracted photo note), 60s, 120s, 180s, 240s (3-stage visual review card)
+            for delay in [15, 45, 60, 60, 60] {
                 try? await Task.sleep(for: .seconds(delay))
                 guard !Task.isCancelled, let self, self.isCloudConfigured else { return }
                 await self.syncNow(silent: true)
@@ -1414,7 +1478,7 @@ final class AppCoordinator {
 
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
-        request.timeoutInterval = 60
+        request.timeoutInterval = 35
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONEncoder().encode(
@@ -1425,7 +1489,14 @@ final class AppCoordinator {
             )
         )
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response): (Data, URLResponse)
+        do {
+            (data, response) = try await URLSession.shared.data(for: request)
+        } catch let err as URLError where err.code == .timedOut || err.code == .networkConnectionLost || err.code == .cannotConnectToHost {
+            // One silent retry on a fresh connection when a backgrounded HTTP/2 socket goes stale.
+            try? await Task.sleep(for: .milliseconds(600))
+            (data, response) = try await URLSession.shared.data(for: request)
+        }
         guard let http = response as? HTTPURLResponse else {
             throw CardQaError.network("服务端响应异常")
         }
@@ -1441,7 +1512,7 @@ final class AppCoordinator {
         return decoded.combinedNote
     }
 
-    private static func compressImageToDataURL(_ image: UIImage, maxDimension: CGFloat = 1600) -> String? {
+    private static func compressImageToDataURL(_ image: UIImage, maxDimension: CGFloat = 1280) -> String? {
         let size = image.size
         guard size.width > 0, size.height > 0 else { return nil }
         let longest = max(size.width, size.height)
@@ -1458,7 +1529,7 @@ final class AppCoordinator {
         } else {
             targetImage = image
         }
-        guard let jpeg = targetImage.jpegData(compressionQuality: 0.78) else { return nil }
+        guard let jpeg = targetImage.jpegData(compressionQuality: 0.68) else { return nil }
         return "data:image/jpeg;base64,\(jpeg.base64EncodedString())"
     }
 

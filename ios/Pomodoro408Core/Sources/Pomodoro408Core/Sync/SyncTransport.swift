@@ -28,6 +28,7 @@ public struct URLSessionSyncTransport: SyncTransport {
         let url = baseURL.appendingPathComponent("api/v1/ping")
         var urlRequest = URLRequest(url: url)
         urlRequest.httpMethod = "GET"
+        urlRequest.timeoutInterval = 12
         urlRequest.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         urlRequest.setValue("application/json", forHTTPHeaderField: "Accept")
         return try await execute(urlRequest, responseType: PingResponseDTO.self)
@@ -37,6 +38,7 @@ public struct URLSessionSyncTransport: SyncTransport {
         let url = baseURL.appendingPathComponent("api/v1/sync")
         var urlRequest = URLRequest(url: url)
         urlRequest.httpMethod = "POST"
+        urlRequest.timeoutInterval = 20
         urlRequest.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
         urlRequest.setValue("application/json", forHTTPHeaderField: "Accept")
