@@ -124,8 +124,17 @@ struct SumiCharacterView: View {
                     for (ex, ey) in [(407.0, 368.0), (577.0, 358.0)] {
                         let sclera = Path(ellipseIn: CGRect(x: ex - 32, y: ey - 41, width: 64, height: 82))
                         face.fill(sclera, with: .color(paperColor))
-                        let pupil = Path(ellipseIn: CGRect(x: ex + 8 - 16, y: ey - 10 - 16, width: 32, height: 32))
-                        face.fill(pupil, with: .color(inkColor))
+                        if colorScheme == .dark {
+                            let glint = Path(ellipseIn: CGRect(x: ex + 10 - 9, y: ey - 14 - 9, width: 18, height: 18))
+                            face.fill(glint, with: .color(.white.opacity(0.95)))
+                            let subGlint = Path(ellipseIn: CGRect(x: ex - 8 - 4, y: ey + 12 - 4, width: 8, height: 8))
+                            face.fill(subGlint, with: .color(.white.opacity(0.72)))
+                        } else {
+                            let pupil = Path(ellipseIn: CGRect(x: ex + 8 - 16, y: ey - 10 - 16, width: 32, height: 32))
+                            face.fill(pupil, with: .color(inkColor))
+                            let glint = Path(ellipseIn: CGRect(x: ex + 13 - 5, y: ey - 16 - 5, width: 10, height: 10))
+                            face.fill(glint, with: .color(.white))
+                        }
                     }
                 }
             }

@@ -205,11 +205,19 @@ struct SumiTimerCompanion: View {
                 stroke(lid, path, paper, 27)
                 let reveal = clamp((eye - 0.32) / 0.68)
                 guard reveal > 0 else { continue }
-                let radius = 21 + alert * 2
-                lid.translateBy(x: dx * reveal, y: arch + dy * reveal)
-                lid.scaleBy(x: 0.64 + 0.36 * reveal, y: reveal)
-                lid.fill(oval(0, 0, radius, radius), with: .color(ink))
-                lid.fill(oval(6, -7, 5 * reveal, 5 * reveal), with: .color(paper))
+                if dark {
+                    // On light Sumi in dark mode: glossy dark button eyes with bright white catchlights (never inverted white pupils)
+                    lid.translateBy(x: dx * 0.78 * reveal, y: arch + dy * 0.78 * reveal)
+                    lid.scaleBy(x: 0.72 + 0.28 * reveal, y: reveal)
+                    lid.fill(oval(8, -10, 9.5 * reveal, 9.5 * reveal), with: .color(.white.opacity(0.96)))
+                    lid.fill(oval(-9, 10, 4.2 * reveal, 4.2 * reveal), with: .color(.white.opacity(0.75)))
+                } else {
+                    let radius = 21 + alert * 2
+                    lid.translateBy(x: dx * reveal, y: arch + dy * reveal)
+                    lid.scaleBy(x: 0.64 + 0.36 * reveal, y: reveal)
+                    lid.fill(oval(0, 0, radius, radius), with: .color(ink))
+                    lid.fill(oval(6, -7, 6 * reveal, 6 * reveal), with: .color(.white))
+                }
             }
         }
         if nap > 0 {
