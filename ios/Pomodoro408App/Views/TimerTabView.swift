@@ -43,6 +43,7 @@ struct TimerTabView: View {
     @State private var direction = 0.0
     @State private var rolling = false
     @State private var gaze = 0.0
+    @State private var previewTaskName = ""
     @State private var isPokingSumi = false
     @State private var savedDuration: Int?
 
@@ -111,14 +112,12 @@ struct TimerTabView: View {
                             sumiCompanionView(pose: pose, allowPoke: !rolling)
                                 .frame(width: 268, height: 296)
                                 .scaleEffect(rolling && !reduceMotion ? 0.86 : 1.0)
-                                .rotationEffect(.degrees(rolling && !reduceMotion ? -gaze * 2.5 : 0))
-                                .animation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.78), value: gaze)
+                                .rotationEffect(.degrees(rolling && !reduceMotion ? -gaze * 2.2 : 0))
                                 .offset(
                                     x: rolling ? 96 : 0,
-                                    y: rolling ? (reduceMotion ? 0 : gaze * 3.5) : -38
+                                    y: rolling ? (reduceMotion ? 0 : gaze * 3.0) : -38
                                 )
-                                .animation(reduceMotion ? nil : .spring(response: 0.31, dampingFraction: 0.78), value: gaze)
-                                .animation(reduceMotion ? nil : .spring(response: 0.50, dampingFraction: 0.80), value: rolling)
+                                .animation(reduceMotion ? .easeInOut(duration: 0.15) : .spring(response: 0.48, dampingFraction: 0.82), value: rolling)
                                 .allowsHitTesting(!rolling)
                                 .accessibilityElement(children: .ignore)
                                 .accessibilityLabel("和 Sumi 互动")
@@ -135,13 +134,13 @@ struct TimerTabView: View {
                                         current: coordinator.selectedTaskName,
                                         open: $rolling,
                                         gaze: $gaze,
+                                        previewTask: $previewTaskName,
                                         stageHeight: stageHeight
                                     ) { name in
                                         coordinator.selectTask(name)
                                     }
                                 }
                             }
-                            .coordinateSpace(name: "taskAnchor")
                             .overlay(alignment: .bottom) {
                                 Text(celebrationBannerText != nil ? coordinator.selectedTaskName :
                                         (taskSeconds > 0 ? "今日已专注 " + MonolithDurationFormatter.compactChinese(seconds: taskSeconds)
@@ -157,22 +156,27 @@ struct TimerTabView: View {
                                 x: rolling ? -74 : 0,
                                 y: rolling ? 0 : collapsedTaskY
                             )
-                            .animation(reduceMotion ? nil : .spring(response: 0.46, dampingFraction: 0.82), value: rolling)
+                            .animation(reduceMotion ? .easeInOut(duration: 0.15) : .spring(response: 0.46, dampingFraction: 0.82), value: rolling)
                             .zIndex(2)
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .coordinateSpace(name: "taskAnchor")
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .zIndex(2)
 
                     Button {
                         celebrationBannerText = nil
+                        let targetTask = (rolling && !previewTaskName.isEmpty) ? previewTaskName : coordinator.selectedTaskName
+                        if targetTask != coordinator.selectedTaskName {
+                            coordinator.selectTask(targetTask)
+                        }
                         if rolling {
-                            withAnimation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.86)) {
+                            withAnimation(reduceMotion ? .easeInOut(duration: 0.15) : .spring(response: 0.38, dampingFraction: 0.86)) {
                                 rolling = false
                             }
                         }
-                        coordinator.startStopwatch(taskName: coordinator.selectedTaskName)
+                        coordinator.startStopwatch(taskName: targetTask)
                     } label: {
                         Label("开始专注", systemImage: "play.fill")
                             .imageScale(.small)
