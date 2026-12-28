@@ -41,7 +41,6 @@ struct TimerTabView: View {
     @State private var look = Date.distantPast
     @State private var wordmarkHarvestPulse = Date.distantPast
     @State private var direction = 0.0
-    private let wheelLift: CGFloat = 114
     @State private var rolling = false
     @State private var gaze = 0.0
     @State private var isPokingSumi = false
@@ -69,85 +68,130 @@ struct TimerTabView: View {
             let today = todayStats
             let pose: SumiTimerCompanion.Pose = timer == nil ? .idle : (timer?.state == .PAUSED ? .resting : .reading)
             VStack(spacing: 0) {
-                headerRow(total: today.total)
+                headerRow(total: today.total, isRolling: rolling && timer == nil)
                     .padding(.horizontal, 22)
                     .padding(.top, 10)
+                    .zIndex(4)
 
-                GeometryReader { sumiGeo in
-                    SumiTimerCompanion(pose: pose, jump: jump, look: look, direction: direction, isTracking: rolling, gaze: gaze, makingCard: makingCard)
-                        .scaleEffect(
-                            x: isPokingSumi && !reduceMotion ? 1.055 : 1.0,
-                            y: isPokingSumi && !reduceMotion ? 0.915 : 1.0,
-                            anchor: .bottom
-                        )
-                        .animation(
-                            reduceMotion ? .easeInOut(duration: 0.12) : .spring(response: 0.22, dampingFraction: 0.56),
-                            value: isPokingSumi
-                        )
+                if let timer {
+                    sumiCompanionView(pose: pose, allowPoke: false)
+                        .frame(maxWidth: 276, maxHeight: 310)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .contentShape(Rectangle())
-                        .gesture(
-                            DragGesture(minimumDistance: 0)
-                                .onChanged { value in
-                                    guard timer == nil else { return }
-                                    if !isPokingSumi {
-                                        isPokingSumi = true
-                                        let width = max(1, sumiGeo.size.width)
-                                        let norm = Double((value.location.x / width - 0.5) * 1.6)
-                                        direction = min(1.0, max(-1.0, norm))
-                                        look = Date()
-                                        UIImpactFeedbackGenerator(style: .soft).impactOccurred(intensity: 0.72)
-                                    }
-                                }
-                                .onEnded { _ in
-                                    guard isPokingSumi else { return }
-                                    isPokingSumi = false
-                                    if timer == nil, Date().timeIntervalSince(jump) > 0.65 {
-                                        makingCard = false
-                                        jump = Date()
-                                    }
-                                }
-                        )
-                }
-                .frame(maxWidth: 276, maxHeight: 310)
-                .scaleEffect(rolling && !reduceMotion ? 0.76 : 1)
-                .rotationEffect(.degrees(rolling && !reduceMotion ? -8 - gaze * 3 : 0))
-                .animation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.76), value: gaze)
-                .offset(x: rolling ? 99 : 0, y: timer != nil ? 0 : (rolling ? 191 - wheelLift + (reduceMotion ? 0 : gaze * 4) : 56))
-                .animation(reduceMotion ? nil : .spring(response: 0.31, dampingFraction: 0.77), value: gaze)
-                .animation(reduceMotion ? nil : .spring(response: 0.57, dampingFraction: 0.78), value: rolling)
-                .allowsHitTesting(timer == nil && !rolling)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("和 Sumi 互动")
-                .accessibilityAddTraits(.isButton)
-                .accessibilityHidden(timer != nil)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                VStack(spacing: 20) {
-                    if let timer {
+                    VStack(spacing: 20) {
                         activeTimerStage(timer)
-                    } else {
-                        startStage(byTask: today.byTask)
                     }
-                }
-                .padding(.horizontal, 22)
-                .zIndex(2)
-                .background {
-                    if rolling {
-                        Color.clear.frame(width: 1200, height: 2400).contentShape(Rectangle())
-                            .onTapGesture {
-                                withAnimation(reduceMotion ? nil : .spring(response: 0.45, dampingFraction: 0.87)) { rolling = false }
-                            }
-                    }
-                }
+                    .padding(.horizontal, 22)
+                    .zIndex(2)
 
-                bottomQuickDock
-                    .opacity(rolling ? 0 : 1)
-                    .allowsHitTesting(!rolling)
-                    .padding(.vertical, 20)
-                    .opacity(timer == nil ? 1 : 0)
-                    .disabled(timer != nil)
-                    .accessibilityHidden(timer != nil)
+                    bottomQuickDock
+                        .padding(.vertical, 20)
+                        .opacity(0)
+                        .disabled(true)
+                        .accessibilityHidden(true)
+                } else {
+                    GeometryReader { stageGeo in
+                        let stageHeight = min(388, max(280, stageGeo.size.height - 16))
+                        let collapsedTaskY = min(146, max(112, stageGeo.size.height * 0.30))
+                        let taskSeconds = today.byTask[coordinator.selectedTaskName] ?? 0
+
+                        ZStack {
+                            if rolling {
+                                Color.clear
+                                    .contentShape(Rectangle())
+                                    .onTapGesture {
+                                        withAnimation(reduceMotion ? nil : .spring(response: 0.44, dampingFraction: 0.86)) {
+                                            rolling = false
+                                        }
+                                    }
+                            }
+
+                            sumiCompanionView(pose: pose, allowPoke: !rolling)
+                                .frame(width: 268, height: 296)
+                                .scaleEffect(rolling && !reduceMotion ? 0.86 : 1.0)
+                                .rotationEffect(.degrees(rolling && !reduceMotion ? -gaze * 2.5 : 0))
+                                .animation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.78), value: gaze)
+                                .offset(
+                                    x: rolling ? 96 : 0,
+                                    y: rolling ? (reduceMotion ? 0 : gaze * 3.5) : -38
+                                )
+                                .animation(reduceMotion ? nil : .spring(response: 0.31, dampingFraction: 0.78), value: gaze)
+                                .animation(reduceMotion ? nil : .spring(response: 0.50, dampingFraction: 0.80), value: rolling)
+                                .allowsHitTesting(!rolling)
+                                .accessibilityElement(children: .ignore)
+                                .accessibilityLabel("和 Sumi 互动")
+                                .accessibilityAddTraits(.isButton)
+
+                            Group {
+                                if let celebrationBannerText {
+                                    Text(celebrationBannerText)
+                                        .font(.title2.bold())
+                                        .frame(height: 48)
+                                } else {
+                                    TaskRoller(
+                                        tasks: coordinator.customTasks,
+                                        current: coordinator.selectedTaskName,
+                                        open: $rolling,
+                                        gaze: $gaze,
+                                        stageHeight: stageHeight
+                                    ) { name in
+                                        coordinator.selectTask(name)
+                                    }
+                                }
+                            }
+                            .coordinateSpace(name: "taskAnchor")
+                            .overlay(alignment: .bottom) {
+                                Text(celebrationBannerText != nil ? coordinator.selectedTaskName :
+                                        (taskSeconds > 0 ? "今日已专注 " + MonolithDurationFormatter.compactChinese(seconds: taskSeconds)
+                                         : (today.byTask.isEmpty ? "今天的第一次专注" : "今天还没开始这项任务")))
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .offset(y: 26)
+                                    .opacity(rolling ? 0 : 1)
+                                    .allowsHitTesting(false)
+                            }
+                            .offset(
+                                x: rolling ? -74 : 0,
+                                y: rolling ? 0 : collapsedTaskY
+                            )
+                            .animation(reduceMotion ? nil : .spring(response: 0.46, dampingFraction: 0.82), value: rolling)
+                            .zIndex(2)
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .zIndex(2)
+
+                    Button {
+                        celebrationBannerText = nil
+                        if rolling {
+                            withAnimation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.86)) {
+                                rolling = false
+                            }
+                        }
+                        coordinator.startStopwatch(taskName: coordinator.selectedTaskName)
+                    } label: {
+                        Label("开始专注", systemImage: "play.fill")
+                            .imageScale(.small)
+                            .frame(maxWidth: 202)
+                            .timerButton(primary: true)
+                            .modifier(ConditionalMatchedGeometry(id: "primaryTimerAction", namespace: timerControlNamespace, enabled: !reduceMotion))
+                    }
+                    .buttonStyle(MonolithPressButtonStyle())
+                    .accessibilityLabel("开始专注 " + coordinator.selectedTaskName)
+                    .padding(.horizontal, 22)
+                    .padding(.top, 8)
+                    .zIndex(3)
+
+                    bottomQuickDock
+                        .opacity(rolling ? 0 : 1)
+                        .allowsHitTesting(!rolling)
+                        .animation(reduceMotion ? .easeInOut(duration: 0.15) : .easeOut(duration: 0.22), value: rolling)
+                        .padding(.vertical, 20)
+                }
             }
             .ignoresSafeArea(.keyboard, edges: .bottom)
             .overlay {
@@ -229,7 +273,46 @@ struct TimerTabView: View {
         return coordinator.selectedTaskName
     }
 
-    private func headerRow(total: Int) -> some View {
+    private func sumiCompanionView(pose: SumiTimerCompanion.Pose, allowPoke: Bool) -> some View {
+        GeometryReader { sumiGeo in
+            SumiTimerCompanion(pose: pose, jump: jump, look: look, direction: direction, isTracking: rolling, gaze: gaze, makingCard: makingCard)
+                .scaleEffect(
+                    x: isPokingSumi && !reduceMotion ? 1.055 : 1.0,
+                    y: isPokingSumi && !reduceMotion ? 0.915 : 1.0,
+                    anchor: .bottom
+                )
+                .animation(
+                    reduceMotion ? .easeInOut(duration: 0.12) : .spring(response: 0.22, dampingFraction: 0.56),
+                    value: isPokingSumi
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { value in
+                            guard allowPoke else { return }
+                            if !isPokingSumi {
+                                isPokingSumi = true
+                                let width = max(1, sumiGeo.size.width)
+                                let norm = Double((value.location.x / width - 0.5) * 1.6)
+                                direction = min(1.0, max(-1.0, norm))
+                                look = Date()
+                                UIImpactFeedbackGenerator(style: .soft).impactOccurred(intensity: 0.72)
+                            }
+                        }
+                        .onEnded { _ in
+                            guard isPokingSumi else { return }
+                            isPokingSumi = false
+                            if allowPoke, Date().timeIntervalSince(jump) > 0.65 {
+                                makingCard = false
+                                jump = Date()
+                            }
+                        }
+                )
+        }
+    }
+
+    private func headerRow(total: Int, isRolling: Bool) -> some View {
         HStack(alignment: .center) {
             VStack(alignment: .leading, spacing: 3) {
                 sumiWordmark
@@ -240,17 +323,26 @@ struct TimerTabView: View {
             }
             Spacer()
             Button {
-                coordinator.isSettingsPresented = true
+                if isRolling {
+                    withAnimation(reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.86)) {
+                        rolling = false
+                    }
+                    taskEditorMode = .create
+                } else {
+                    coordinator.isSettingsPresented = true
+                }
             } label: {
-                Image(systemName: "gearshape")
-                    .font(.system(size: 17, weight: .medium))
+                Image(systemName: isRolling ? "plus" : "gearshape")
+                    .font(.system(size: isRolling ? 18 : 17, weight: isRolling ? .semibold : .medium))
                     .foregroundStyle(.primary)
+                    .contentTransition(.symbolEffect(.replace))
                     .frame(width: 44, height: 44)
                     .monolithGlassCircle(interactive: true)
             }
             .buttonStyle(MonolithPressButtonStyle())
             .monolithZoomSource(id: "settingsGear", in: timerZoomNamespace)
-            .accessibilityLabel("设置")
+            .accessibilityLabel(isRolling ? "新建任务" : "设置")
+            .animation(reduceMotion ? .easeInOut(duration: 0.15) : .spring(response: 0.32, dampingFraction: 0.82), value: isRolling)
         }
     }
 
@@ -313,52 +405,6 @@ struct TimerTabView: View {
         let symbols = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"]
         let wdStr = symbols[max(0, min(6, wd - 1))]
         return "\(m)月\(d)日 · \(wdStr)"
-    }
-
-    @ViewBuilder
-    private func startStage(byTask: [String: Int]) -> some View {
-        let taskSeconds = byTask[coordinator.selectedTaskName] ?? 0
-
-        VStack(spacing: 4) {
-            Color.clear.frame(height: 48)
-                .overlay {
-                    if let celebrationBannerText {
-                        Text(celebrationBannerText).font(.title2.bold())
-                    } else {
-                        TaskRoller(tasks: coordinator.customTasks, current: coordinator.selectedTaskName,
-                                   open: $rolling, gaze: $gaze, lift: wheelLift) { name in
-                            coordinator.selectTask(name)
-                        } create: {
-                            rolling = false
-                            taskEditorMode = .create
-                        }
-                    }
-                }
-                .coordinateSpace(name: "taskAnchor")
-                .zIndex(3)
-            Text(celebrationBannerText != nil ? coordinator.selectedTaskName :
-                    (taskSeconds > 0 ? "今日已专注 " + MonolithDurationFormatter.compactChinese(seconds: taskSeconds)
-                     : (byTask.isEmpty ? "今天的第一次专注" : "今天还没开始这项任务")))
-                .font(.subheadline).foregroundStyle(.secondary)
-                .opacity(rolling ? 0 : 1).allowsHitTesting(false)
-        }
-        .frame(height: 100, alignment: .top)
-        .zIndex(2)
-
-        Button {
-            celebrationBannerText = nil
-            coordinator.startStopwatch(taskName: coordinator.selectedTaskName)
-        } label: {
-            Label("开始专注", systemImage: "play.fill")
-                .imageScale(.small)
-                .frame(maxWidth: 202)
-                .timerButton(primary: true)
-                .modifier(ConditionalMatchedGeometry(id: "primaryTimerAction", namespace: timerControlNamespace, enabled: !reduceMotion))
-        }
-        .buttonStyle(MonolithPressButtonStyle())
-        .accessibilityLabel("开始专注 " + coordinator.selectedTaskName)
-        .opacity(rolling ? 0 : 1)
-        .allowsHitTesting(!rolling)
     }
 
     @ViewBuilder
