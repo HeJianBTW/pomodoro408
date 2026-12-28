@@ -50,6 +50,7 @@ public class NoteImageExtractService {
     private final StudySessionRepository studySessionRepository;
     private final SyncSequenceRepository syncSequenceRepository;
     private final AutoReviewCardService autoReviewCardService;
+    private final SyncEvents events;
     private final TransactionTemplate transactions;
 
     private final ExecutorService executor = Executors.newFixedThreadPool(2, r -> {
@@ -66,7 +67,8 @@ public class NoteImageExtractService {
             StudySessionRepository studySessionRepository,
             SyncSequenceRepository syncSequenceRepository,
             AutoReviewCardService autoReviewCardService,
-            TransactionTemplate transactions) {
+            TransactionTemplate transactions, SyncEvents events) {
+        this.events = events;
         this.deepSeekClient = deepSeekClient;
         this.aiUsageService = aiUsageService;
         this.syncService = syncService;
@@ -77,7 +79,7 @@ public class NoteImageExtractService {
     }
 
     public NoteImageExtractService(DeepSeekClient deepSeekClient) {
-        this(deepSeekClient, null, null, null, null, null, null);
+        this(deepSeekClient, null, null, null, null, null, null, new SyncEvents());
     }
 
     @PreDestroy
@@ -142,6 +144,7 @@ public class NoteImageExtractService {
                 studySessionRepository.update(next);
                 return next;
             });
+            if (updated != null) events.changed();
             if (updated != null && autoGenerate && autoReviewCardService != null) {
                 autoReviewCardService.enqueueIfEligible(updated);
             }
@@ -159,6 +162,7 @@ public class NoteImageExtractService {
                 studySessionRepository.update(next);
                 return next;
             });
+            if (fallback != null) events.changed();
             if (fallback != null && autoGenerate && autoReviewCardService != null) {
                 autoReviewCardService.enqueueIfEligible(fallback);
             }

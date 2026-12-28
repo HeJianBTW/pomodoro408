@@ -9,6 +9,15 @@ import Pomodoro408Core
 final class ReviewCardSyncStoreTests: XCTestCase {
     private let time = "2026-12-06T00:00:00.000Z"
 
+    func testNetworkRecoveryIgnoresInitialAndRepeatedOnlineSignals() async {
+        let (updates, sender) = AsyncStream<Bool>.makeStream()
+        for online in [true, true, false, false, true, true] { sender.yield(online) }
+        sender.finish()
+        var recoveries = 0
+        await AppCoordinator.onNetworkRecovery(updates) { recoveries += 1 }
+        XCTAssertEqual(recoveries, 1)
+    }
+
     private func container() throws -> ModelContainer {
         let schema = Schema([LocalReviewCard.self, LocalStudySession.self, LocalStudyTask.self,
                              LocalSyncMetadata.self, LocalActiveTimerState.self])

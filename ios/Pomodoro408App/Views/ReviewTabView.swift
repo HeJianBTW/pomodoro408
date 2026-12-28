@@ -204,12 +204,7 @@ struct ReviewTabView: View {
                 get: { qaHistories[card.id] ?? [] },
                 set: { qaHistories[card.id] = $0 }
             )
-            if #available(iOS 18.0, *), !reduceMotion {
-                ReviewCardQaSheet(card: card, messages: messagesBinding)
-                    .navigationTransition(.zoom(sourceID: "review-qa-fab", in: qaTransition))
-            } else {
-                ReviewCardQaSheet(card: card, messages: messagesBinding)
-            }
+            ReviewCardQaSheet(card: card, messages: messagesBinding)
         }
         .alert("撤销提示", isPresented: Binding(get: { undoMessage != nil }, set: { if !$0 { undoMessage = nil } })) {
             Button("好") { undoMessage = nil }
@@ -692,11 +687,13 @@ private struct ReviewQaFloatingButton: View {
                 Button(action: action) {
                     ReviewQaFabGlyph(diameter: diameter)
                         .frame(width: diameter, height: diameter)
+                        .monolithGlassCircle(interactive: true)
+                        .clipShape(Circle())
                         .contentShape(Circle())
                 }
                 .buttonStyle(MonolithPressButtonStyle())
-                .monolithGlassCircle(interactive: true)
-                .modifier(QaFabTransitionSource(namespace: namespace, reduceMotion: reduceMotion))
+                .clipShape(Circle())
+                .contentShape(Circle())
                 .accessibilityLabel("针对当前卡片提问")
                 .opacity((1 - progress) * placementOpacity)
                 .scaleEffect(reduceMotion ? 1 : 1 - 0.18 * progress)
@@ -788,21 +785,7 @@ private struct ReviewQaFabGlyph: View {
 
     var body: some View {
         ZStack {
-            // Soft diffused cheek blush
-            HStack(spacing: 13) {
-                Ellipse()
-                    .fill(accentColor.opacity(colorScheme == .dark ? 0.24 : 0.22))
-                    .frame(width: 7.0, height: 4.0)
-                    .blur(radius: 2.0)
-                Ellipse()
-                    .fill(accentColor.opacity(colorScheme == .dark ? 0.24 : 0.22))
-                    .frame(width: 7.0, height: 4.0)
-                    .blur(radius: 2.0)
-            }
-            .offset(x: -1.0, y: 4.8)
-            .rotationEffect(.degrees(-6))
-
-            // Monoline tilted Sumi mochi contour with top-right notch + attentive listening eyes
+            // Monoline tilted Sumi mochi contour with top-right notch, soft cheeks, and attentive listening eyes
             Canvas { context, size in
                 let scale = size.width / 52.0
                 var ctx = context
@@ -811,6 +794,13 @@ private struct ReviewQaFabGlyph: View {
                 ctx.translateBy(x: 25.5, y: 26.5)
                 ctx.rotate(by: .degrees(-6))
                 ctx.translateBy(x: -25.5, y: -26.5)
+
+                // Soft cheek blush drawn directly in Canvas (avoids two offscreen blur passes)
+                let blushOpacity = colorScheme == .dark ? 0.28 : 0.24
+                let leftCheek = CGRect(x: 14.0, y: 29.0, width: 6.4, height: 3.6)
+                let rightCheek = CGRect(x: 29.8, y: 28.8, width: 6.4, height: 3.6)
+                ctx.fill(Path(ellipseIn: leftCheek), with: .color(accentColor.opacity(blushOpacity)))
+                ctx.fill(Path(ellipseIn: rightCheek), with: .color(accentColor.opacity(blushOpacity)))
 
                 var contour = Path()
                 contour.move(to: CGPoint(x: 38.6, y: 24.8))
@@ -1028,11 +1018,7 @@ private struct ReviewCardQaSheet: View {
     let card: LocalReviewCard
     @Binding var messages: [AppCoordinator.CardQaMessage]
     private let displayCardTitle: String
-    private let cardCacheKey: String
-    private let fallbackQuestions: [String]
 
-    @State private var suggestedQuestions: [String] = []
-    @State private var promptsRevealed = false
     @State private var draft = ""
     @State private var isLoading = false
     @State private var streamPacer = QaStreamPacer()
@@ -1050,11 +1036,7 @@ private struct ReviewCardQaSheet: View {
     init(card: LocalReviewCard, messages: Binding<[AppCoordinator.CardQaMessage]>) {
         self.card = card
         self._messages = messages
-        let headings = ReviewCardContentParser.headings(for: card)
-        self.displayCardTitle = headings.first.flatMap { $0.isEmpty ? nil : $0 } ?? card.title
-        let compositeContext = "\(card.subjectRaw)::\(card.title)::\(card.reviewHtml ?? card.rawNote ?? "")"
-        self.cardCacheKey = ReviewHtmlWebView.documentId(contentId: card.id, html: compositeContext)
-        self.fallbackQuestions = ReviewCardContentParser.buildQuickPrompts(for: card, headings: headings)
+        self.displayCardTitle = ReviewCardContentParser.displayTitle(for: card)
     }
 
     var body: some View {
@@ -1063,112 +1045,119 @@ private struct ReviewCardQaSheet: View {
 
         NavigationStack {
             VStack(spacing: 0) {
-                ScrollViewReader { proxy in
-                    ZStack(alignment: .bottom) {
-                        ScrollView {
-                            VStack(alignment: .leading, spacing: 20) {
-                                cardContextBanner(accent: accent)
+                cardContextBanner(accent: accent)
+                    .padding(.horizontal, 18)
+                    .padding(.top, 10)
+                    .padding(.bottom, 8)
 
-                                if messages.isEmpty && !isLoading {
-                                    VStack(spacing: 16) {
-                                        SumiCharacterView(mood: .resting, size: 72)
-                                            .padding(.top, 8)
+                if messages.isEmpty && !isLoading {
+                    VStack(spacing: 12) {
+                        SumiCharacterView(mood: .resting, size: 68)
+                            .padding(.top, 26)
 
-                                        if !suggestedQuestions.isEmpty {
-                                            quickPromptsSection(accent: accent)
-                                                .transition(.opacity)
-                                        }
-                                    }
-                                    .frame(maxWidth: .infinity)
-                                } else {
+                        Text("哪一步没顺通？直接问我")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+
+                        Spacer(minLength: 0)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ScrollViewReader { proxy in
+                        ZStack(alignment: .bottom) {
+                            ScrollView {
+                                VStack(alignment: .leading, spacing: 20) {
                                     ForEach(messages) { msg in
                                         messageRow(msg, accent: accent)
                                             .id(msg.id)
                                     }
-                                }
 
-                                if isLoading {
-                                    streamingRow(accent: accent)
-                                        .id(streamingMessageId ?? UUID())
-                                }
-
-                                if let errorMessage {
-                                    errorBanner(errorMessage, accent: accent)
-                                        .id("qa-error")
-                                }
-
-                                Color.clear
-                                    .frame(height: 1)
-                                    .id("qa-bottom")
-                            }
-                            .padding(.horizontal, 18)
-                            .padding(.top, 10)
-                            .padding(.bottom, 24)
-                        }
-                        .scrollDismissesKeyboard(.interactively)
-                        .modifier(QaScrollBottomObserver { nearBottom in
-                            if isPinnedToBottom != nearBottom {
-                                isPinnedToBottom = nearBottom
-                            }
-                        })
-                        .background {
-                            TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !streamPacer.needsFrameLoop)) { tick in
-                                Color.clear
-                                    .frame(width: 0, height: 0)
-                                    .onChange(of: tick.date) { _, _ in
-                                        let settled = streamPacer.tick(
-                                            now: ProcessInfo.processInfo.systemUptime,
-                                            reduceMotion: reduceMotion
-                                        )
-                                        if settled {
-                                            commitSettledStream()
-                                        }
+                                    if isLoading {
+                                        streamingRow(accent: accent)
+                                            .id(streamingMessageId ?? UUID())
                                     }
-                            }
-                        }
 
-                        if !isPinnedToBottom && (!messages.isEmpty || isLoading) {
-                            Button {
-                                isPinnedToBottom = true
-                                withAnimation(reduceMotion ? .none : .easeOut(duration: 0.24)) {
-                                    proxy.scrollTo("qa-bottom", anchor: .bottom)
+                                    if let errorMessage {
+                                        errorBanner(errorMessage, accent: accent)
+                                            .id("qa-error")
+                                    }
+
+                                    Color.clear
+                                        .frame(height: 1)
+                                        .id("qa-bottom")
                                 }
-                            } label: {
-                                HStack(spacing: 5) {
-                                    Image(systemName: "arrow.down")
-                                        .font(.system(size: 11, weight: .semibold))
-                                    Text("回到底部")
-                                        .font(.caption.weight(.medium))
-                                }
-                                .foregroundStyle(.primary)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 7)
-                                .monolithGlassCapsule(interactive: true)
+                                .padding(.horizontal, 18)
+                                .padding(.top, 6)
+                                .padding(.bottom, 24)
+                                .containerRelativeFrame(.horizontal, alignment: .leading)
                             }
-                            .buttonStyle(MonolithPressButtonStyle())
-                            .padding(.bottom, 10)
-                            .transition(.opacity.combined(with: .move(edge: .bottom)))
-                            .accessibilityLabel("滚动到底部查看最新回答")
+                            .scrollDismissesKeyboard(.interactively)
+                            .modifier(QaScrollBottomObserver { nearBottom in
+                                if isPinnedToBottom != nearBottom {
+                                    isPinnedToBottom = nearBottom
+                                }
+                            })
+                            .background {
+                                TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !streamPacer.needsFrameLoop)) { tick in
+                                    Color.clear
+                                        .frame(width: 0, height: 0)
+                                        .onChange(of: tick.date) { _, _ in
+                                            let settled = streamPacer.tick(
+                                                now: ProcessInfo.processInfo.systemUptime,
+                                                reduceMotion: reduceMotion
+                                            )
+                                            if settled {
+                                                commitSettledStream()
+                                            }
+                                        }
+                                }
+                            }
+
+                            Group {
+                                if !isPinnedToBottom && (!messages.isEmpty || isLoading) {
+                                    Button {
+                                        isPinnedToBottom = true
+                                        withAnimation(reduceMotion ? .none : .easeOut(duration: 0.24)) {
+                                            proxy.scrollTo("qa-bottom", anchor: .bottom)
+                                        }
+                                    } label: {
+                                        HStack(spacing: 5) {
+                                            Image(systemName: "arrow.down")
+                                                .font(.system(size: 11, weight: .semibold))
+                                            Text("回到底部")
+                                                .font(.caption.weight(.medium))
+                                        }
+                                        .foregroundStyle(.primary)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 7)
+                                        .monolithGlassCapsule(interactive: true)
+                                    }
+                                    .buttonStyle(MonolithPressButtonStyle())
+                                    .padding(.bottom, 10)
+                                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+                                    .accessibilityLabel("滚动到底部查看最新回答")
+                                }
+                            }
+                            .animation(reduceMotion ? .none : .easeOut(duration: 0.18), value: isPinnedToBottom)
                         }
-                    }
-                    .animation(reduceMotion ? .none : .easeOut(duration: 0.18), value: isPinnedToBottom)
-                    .onChange(of: messages.count) { _, _ in
-                        isPinnedToBottom = true
-                        withAnimation(reduceMotion ? .none : .easeOut(duration: 0.22)) {
-                            proxy.scrollTo("qa-bottom", anchor: .bottom)
-                        }
-                    }
-                    .onChange(of: isLoading) { _, loading in
-                        if loading {
+                        .onChange(of: messages.count) { _, _ in
                             isPinnedToBottom = true
                             withAnimation(reduceMotion ? .none : .easeOut(duration: 0.22)) {
                                 proxy.scrollTo("qa-bottom", anchor: .bottom)
                             }
                         }
-                    }
-                    .onChange(of: streamPacer.revealedText.count) { _, _ in
-                        guard isLoading, isPinnedToBottom else { return }
-                        proxy.scrollTo("qa-bottom", anchor: .bottom)
+                        .onChange(of: isLoading) { _, loading in
+                            if loading {
+                                isPinnedToBottom = true
+                                withAnimation(reduceMotion ? .none : .easeOut(duration: 0.22)) {
+                                    proxy.scrollTo("qa-bottom", anchor: .bottom)
+                                }
+                            }
+                        }
+                        .onChange(of: streamPacer.revealedText.count) { _, _ in
+                            guard isLoading, isPinnedToBottom else { return }
+                            proxy.scrollTo("qa-bottom", anchor: .bottom)
+                        }
                     }
                 }
 
@@ -1210,33 +1199,16 @@ private struct ReviewCardQaSheet: View {
                 QaSvgFullscreenSheet(item: item)
             }
         }
-        .task(id: cardCacheKey) {
-            await loadSuggestedQuestions()
+        .task {
+            guard messages.isEmpty else { return }
+            try? await Task.sleep(for: .milliseconds(260))
+            guard !Task.isCancelled, messages.isEmpty else { return }
+            isInputFocused = true
         }
         .onDisappear {
             activeStreamTask?.cancel()
             activeStreamTask = nil
             streamPacer.reset()
-        }
-    }
-
-    private func loadSuggestedQuestions() async {
-        if let cached = coordinator.cachedSuggestedQuestions(for: cardCacheKey), cached.count >= 2 {
-            suggestedQuestions = cached
-            return
-        }
-        let fetched = await coordinator.fetchSuggestedQuestions(
-            cardId: card.id,
-            cacheKey: cardCacheKey,
-            title: card.title,
-            subjectRaw: card.subjectRaw,
-            content: card.reviewHtml ?? card.rawNote ?? "",
-            isSynced: card.syncState == .SYNCED
-        )
-        guard !Task.isCancelled else { return }
-        let resolved = (fetched?.count ?? 0) >= 2 ? (fetched ?? fallbackQuestions) : fallbackQuestions
-        withAnimation(reduceMotion ? .none : .easeOut(duration: 0.22)) {
-            suggestedQuestions = resolved
         }
     }
 
@@ -1257,55 +1229,6 @@ private struct ReviewCardQaSheet: View {
             Spacer(minLength: 0)
         }
         .padding(.bottom, 2)
-    }
-
-    private func quickPromptsSection(accent: Color) -> some View {
-        let cardSurface = colorScheme == .dark
-            ? MonolithPalette.graphiteCard
-            : Color(uiColor: .secondarySystemGroupedBackground)
-
-        return VStack(alignment: .leading, spacing: 9) {
-            ForEach(Array(suggestedQuestions.enumerated()), id: \.offset) { idx, prompt in
-                Button {
-                    send(question: prompt)
-                } label: {
-                    HStack(alignment: .center, spacing: 10) {
-                        Text(prompt)
-                            .font(.subheadline)
-                            .foregroundStyle(.primary)
-                            .multilineTextAlignment(.leading)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-
-                        Image(systemName: "arrow.up.right")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(.tertiary)
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 12)
-                    .background(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .fill(cardSurface)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.06), lineWidth: 1 / displayScale)
-                    )
-                }
-                .buttonStyle(MonolithPressButtonStyle())
-                .opacity(promptsRevealed || reduceMotion ? 1 : 0)
-                .offset(y: (promptsRevealed || reduceMotion) ? 0 : 4)
-                .animation(
-                    reduceMotion ? .none : .easeOut(duration: 0.32).delay(Double(idx) * 0.045),
-                    value: promptsRevealed
-                )
-            }
-        }
-        .onAppear {
-            promptsRevealed = true
-        }
-        .onChange(of: suggestedQuestions) { _, _ in
-            promptsRevealed = true
-        }
     }
 
     @ViewBuilder
@@ -2502,7 +2425,7 @@ private struct SwipeableReviewDeckCard: View {
             colorScheme: colorScheme,
             topContentInset: topInset,
             isActive: isActive,
-            cornerRadius: rounded ? 28 : 0,
+            cornerRadius: 0,
             isScrollEnabled: isActive && !activeSwipe,
             onScrollImmersionChanged: isActive ? onScrollImmersionChanged : nil,
             onLoadStateChanged: { key, state in
@@ -2513,14 +2436,6 @@ private struct SwipeableReviewDeckCard: View {
             }
         )
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background {
-            // Shadow on explicit solid rounded-rect shape avoids offscreen alpha shadow pass on the rotating WKWebView.
-            if rounded {
-                RoundedRectangle(cornerRadius: 28, style: .continuous)
-                    .fill(surfaceColor)
-                    .shadow(color: .black.opacity(colorScheme == .dark ? 0.40 : 0.14), radius: 18, y: 8)
-            }
-        }
         .overlay {
             // Brief surface veil prevents flashing stale DOM if a rapid back-to-back swipe or Undo catches WebKit still painting.
             if isActive {
@@ -2530,15 +2445,7 @@ private struct SwipeableReviewDeckCard: View {
                     .animation(.easeOut(duration: 0.14), value: slotReady)
             }
         }
-        .overlay {
-            if rounded {
-                RoundedRectangle(cornerRadius: 28, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.10), lineWidth: 1 / displayScale)
-                    .allowsHitTesting(false)
-            }
-        }
         .scaleEffect(reduceMotion ? 1 : scale)
-        .rotationEffect(.degrees(isActive && !reduceMotion ? 6 * Double(min(max(dragOffsetX / 170, -1), 1)) : 0))
         .offset(x: isActive && !reduceMotion ? dragOffsetX : 0)
         .opacity(opacity)
         .animation(.easeOut(duration: 0.12), value: standbyReady)

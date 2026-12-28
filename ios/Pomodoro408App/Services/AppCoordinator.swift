@@ -80,6 +80,7 @@ final class AppCoordinator {
     private(set) var hasStoredToken: Bool
     private var syncPendingResync = false
     private var lastCommittedServerURL: String
+    var syncConnectionVersion = 0
     private var autoCardPullTask: Task<Void, Never>?
 
     let modelContext: ModelContext
@@ -115,6 +116,8 @@ final class AppCoordinator {
                     return
                 }
                 lastCommittedServerURL = normalized
+                syncConnectionVersion += 1
+                autoCardPullTask?.cancel()
             }
             UserDefaults.standard.set(serverBaseURLString, forKey: Self.baseURLKey)
         }
@@ -221,6 +224,8 @@ final class AppCoordinator {
     func saveToken(_ token: String) -> Bool {
         let ok = KeychainTokenStore.saveToken(token)
         if ok {
+            syncConnectionVersion += 1
+            autoCardPullTask?.cancel()
             hasStoredToken = !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
         return ok

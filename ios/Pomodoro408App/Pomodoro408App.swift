@@ -144,6 +144,12 @@ private struct RootTabView: View {
                 coordinator.isSettingsPresented = false
             }
         }
+        .task(id: scenePhase == .active ? coordinator.syncConnectionVersion : nil) {
+            if scenePhase == .active { await coordinator.watchSyncEvents() }
+        }
+        .task(id: scenePhase) {
+            if scenePhase == .active { await coordinator.monitorNetwork() }
+        }
         .onChange(of: scenePhase) { _, newPhase in
             if newPhase == .active {
                 coordinator.loadAndReconcileActiveTimer()

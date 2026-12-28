@@ -30,6 +30,7 @@ struct TopicWeaveGap: Codable, Equatable, Sendable {
 
 struct TopicWeaveResult: Codable, Equatable, Sendable {
     let topicName: String
+    let highlight: String?
     let overview: String
     let crossInsights: [TopicWeaveCrossInsight]
     let stages: [TopicWeaveStage]

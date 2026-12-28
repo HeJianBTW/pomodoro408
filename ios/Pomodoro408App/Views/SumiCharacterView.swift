@@ -135,6 +135,7 @@ struct SumiCharacterView: View {
                 anchor: .bottom
             )
             .rotationEffect(.degrees(mood == .thinking && !reduceMotion ? (breathe ? -4 : -1) : 0))
+            .animation(breatheAnimation, value: breathe)
             .offset(y: (reduceMotion || mood == .badge) ? 0 : hopOffset)
 
             // Mist Ice Blue 4-point spark star
@@ -156,6 +157,8 @@ struct SumiCharacterView: View {
                 }
                 .scaleEffect((reduceMotion || mood == .badge) ? 1.0 : starScale, anchor: UnitPoint(x: 0.78, y: 0.22))
                 .opacity(mood == .badge ? 1.0 : starOpacity)
+                .animation(breatheAnimation, value: starScale)
+                .animation(breatheAnimation, value: starOpacity)
                 .offset(y: (reduceMotion || mood == .badge) ? 0 : hopOffset * 1.15)
             }
         }
@@ -164,6 +167,20 @@ struct SumiCharacterView: View {
         .onAppear { startAnimation(for: mood) }
         .onChange(of: mood) { _, newMood in
             startAnimation(for: newMood)
+        }
+    }
+
+    private var breatheAnimation: Animation? {
+        guard !reduceMotion else { return nil }
+        switch mood {
+        case .resting:
+            return .easeInOut(duration: 2.8).repeatForever(autoreverses: true)
+        case .sleeping:
+            return .easeInOut(duration: 3.6).repeatForever(autoreverses: true)
+        case .thinking:
+            return .easeInOut(duration: 1.1).repeatForever(autoreverses: true)
+        case .badge, .celebrating:
+            return nil
         }
     }
 
@@ -185,7 +202,8 @@ struct SumiCharacterView: View {
         case .resting:
             starScale = 0.94
             starOpacity = 0.92
-            withAnimation(.easeInOut(duration: 2.8).repeatForever(autoreverses: true)) {
+            DispatchQueue.main.async {
+                guard mood == .resting else { return }
                 breathe = true
                 starScale = 1.03
                 starOpacity = 1.0
@@ -194,14 +212,16 @@ struct SumiCharacterView: View {
         case .sleeping:
             starScale = 0.0
             starOpacity = 0.0
-            withAnimation(.easeInOut(duration: 3.6).repeatForever(autoreverses: true)) {
+            DispatchQueue.main.async {
+                guard mood == .sleeping else { return }
                 breathe = true
             }
 
         case .thinking:
             starScale = 0.84
             starOpacity = 0.65
-            withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) {
+            DispatchQueue.main.async {
+                guard mood == .thinking else { return }
                 breathe = true
                 starScale = 1.10
                 starOpacity = 1.0
@@ -210,10 +230,13 @@ struct SumiCharacterView: View {
         case .celebrating:
             starScale = 0.45
             starOpacity = 0.0
-            withAnimation(.spring(response: 0.32, dampingFraction: 0.58)) {
-                hopOffset = -size * 0.11
-                starScale = 1.08
-                starOpacity = 1.0
+            DispatchQueue.main.async {
+                guard mood == .celebrating else { return }
+                withAnimation(.spring(response: 0.32, dampingFraction: 0.58)) {
+                    hopOffset = -size * 0.11
+                    starScale = 1.08
+                    starOpacity = 1.0
+                }
             }
             Task { @MainActor in
                 try? await Task.sleep(for: .milliseconds(320))

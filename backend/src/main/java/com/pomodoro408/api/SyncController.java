@@ -1,6 +1,11 @@
 package com.pomodoro408.api;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.pomodoro408.service.SyncEvents;
+import jakarta.servlet.http.HttpServletResponse;
+import java.io.IOException;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.pomodoro408.service.SyncService;
 import com.pomodoro408.service.SyncService.SyncRequest;
@@ -22,9 +27,19 @@ public class SyncController {
     private final SyncService syncService;
     private final ObjectMapper objectMapper;
 
-    public SyncController(SyncService syncService, ObjectMapper objectMapper) {
+    private final SyncEvents events;
+
+    public SyncController(SyncService syncService, ObjectMapper objectMapper, SyncEvents events) {
+        this.events = events;
         this.syncService = syncService;
         this.objectMapper = objectMapper;
+    }
+
+    @GetMapping(value = "/events", produces = "text/event-stream")
+    public SseEmitter events(HttpServletResponse response) throws IOException {
+        response.setHeader("Cache-Control", "no-store");
+        response.setHeader("X-Accel-Buffering", "no");
+        return events.subscribe();
     }
 
     @PostMapping

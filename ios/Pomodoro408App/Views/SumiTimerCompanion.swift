@@ -7,6 +7,9 @@ struct SumiTimerCompanion: View {
     let look: Date
     let direction: Double
     var isTracking: Bool = false
+    var gaze: Double = 0
+    var makingCard = false
+    @State private var awake = Date()
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var scene
@@ -15,6 +18,18 @@ struct SumiTimerCompanion: View {
     @State private var lookStart = Date.distantPast
     @State private var lookEnd = Date.distantPast
 
+    @State private var headFrom = 0.0
+    @State private var eyeFrom = 0.0
+    @State private var eyeChange = Date.distantPast
+    @State private var sideFrom = 0.0
+    @State private var sideChange = Date.distantPast
+
+    private func follow(_ start: Double, _ end: Double, _ elapsed: Double, _ decay: Double) -> Double {
+        end + (start - end) * exp(-max(0, elapsed) / decay)
+    }
+
+    @State private var released = Date.distantPast
+    @State private var entered = Date.distantPast
     var body: some View {
         TimelineView(.animation(minimumInterval: 1 / 60, paused: reduced || scene != .active)) { tick in
             Canvas { context, size in
@@ -31,15 +46,26 @@ struct SumiTimerCompanion: View {
             }
             lookEnd = max(lookEnd, newLook.addingTimeInterval(1.18))
         }
-        .onChange(of: isTracking) { _, tracking in
+        .onChange(of: gaze) { old, _ in
             let now = Date()
+            let elapsed = now.timeIntervalSince(eyeChange)
+            headFrom = follow(headFrom, old, elapsed, 0.145)
+            eyeFrom = follow(eyeFrom, old, elapsed, 0.042)
+            eyeChange = now
+        }
+        .onChange(of: isTracking) { old, tracking in
+            let now = Date()
+            sideFrom = follow(sideFrom, old ? 1 : 0, now.timeIntervalSince(sideChange), 0.083)
+            sideChange = now
             if tracking {
+                entered = now
                 if now >= lookEnd {
                     lookStart = now
                 }
                 lookEnd = .distantFuture
             } else if lookEnd == .distantFuture {
-                lookEnd = now.addingTimeInterval(0.45)
+                released = now
+                lookEnd = now
             }
         }
         .accessibilityHidden(true)
@@ -59,6 +85,15 @@ struct SumiTimerCompanion: View {
         let rampIn = clamp(date.timeIntervalSince(lookStart) * 6)
         let rampOut = isTracking ? 1.0 : clamp(lookEnd.timeIntervalSince(date) * 4)
         let focus = reduced || pose != .idle || (!isTracking && look < jump) ? 0 : rampIn * rampOut
+        let side = reduced ? 0 : follow(sideFrom, isTracking ? 1 : 0, date.timeIntervalSince(sideChange), 0.083)
+        let elapsed = date.timeIntervalSince(eyeChange)
+        let head = reduced ? 0 : follow(headFrom, gaze, elapsed, 0.145)
+        let aim = reduced ? 0 : follow(eyeFrom, gaze, elapsed, 0.042)
+        let watching = max(0, date.timeIntervalSince(entered))
+        let quiet = side * clamp((min(watching, elapsed) - 0.45) / 0.35)
+        let phase = watching.truncatingRemainder(dividingBy: 9.6)
+        let glance = quiet * (pulse(phase - 1.75, 0.26) - 0.72 * pulse(phase - 6.1, 0.34))
+        let nod = reduced ? 0 : pulse(date.timeIntervalSince(released) - 0.30, 0.10)
         let progress = reduced ? 1 : clamp(date.timeIntervalSince(changed) / (pose == .idle ? 0.2 : 0.32))
         let mix = progress * progress * (3 - 2 * progress)
         func weight(_ target: Pose) -> Double {
@@ -66,9 +101,25 @@ struct SumiTimerCompanion: View {
         }
         let read = weight(.reading), nap = weight(.resting)
         let tucked = read + nap
+        func hold(_ time: Double, _ start: Double, _ end: Double, _ edge: Double) -> Double {
+            let value = clamp(min(time - start, end - time) / edge)
+            return value * value * (3 - 2 * value)
+        }
+        let cycle = max(0, date.timeIntervalSince(awake)).truncatingRemainder(dividingBy: 12.7)
+        let breath = 0.66 * sin(t * 1.63) + 0.34 * sin(t * 2.39 + 0.7)
+        let free = reduced ? 0 : (1 - tucked) * (1 - side) * clamp((j - 1) * 3)
+        let idea = makingCard ? hold(j, 1, 3.1, 0.31) : 0
+        let curious = free * max(idea, hold(cycle, 1.8, 5.7, 0.39))
+        let peek = free * (1 - curious) * hold(cycle, 8.7, 10.65, 0.35)
+        let attention = curious + peek
+        let up = max(idea, hold(cycle, 2.08, 3.92, 0.21))
+        let down = hold(cycle, 4.02, 5.62, 0.25)
+        let sway = curious * max(idea, hold(cycle, 2.18, 4.02, 0.42)) - peek * 0.7
+        let tilt = side * pulse(watching - 0.32, 0.18)
+        let yawn = reduced ? 0 : nap * pulse(date.timeIntervalSince(changed) - 0.68, 0.26)
         let turn = reduced ? 0 : (1 - fly) * (1 - tucked) * (1 - focus)
             * (1.5 * sin(t * 1.15) - 5 * pulse(t.truncatingRemainder(dividingBy: 8) - 4, 0.64))
-        let sy = 1 + 0.022 * sin(t * 1.72) - squash - 0.085 * nap - 0.045 * read
+        let sy = 1 - 0.05 * nod - 0.05 * pulse(date.timeIntervalSince(entered) - 0.08, 0.065) * side + 0.029 * breath + 0.033 * yawn + 0.027 * tilt - squash - 0.085 * nap - 0.045 * read
         let dark = scheme == .dark
         let ink = dark ? Color(red: 0.91, green: 0.93, blue: 0.95) : Color(red: 0.15, green: 0.17, blue: 0.19)
         let paper = dark ? Color(red: 0.071, green: 0.078, blue: 0.09) : Color(white: 0.98)
@@ -89,7 +140,7 @@ struct SumiTimerCompanion: View {
         canvas.fill(oval(512, 915, 288 * (1 - 0.25 * fly + 0.1 * nap), 21), with: .color(ink.opacity(0.09 - 0.05 * fly)))
         var actor = canvas
         actor.translateBy(x: 512, y: 912 - 169 * fly - 58 * nap + 17 * read)
-        actor.rotate(by: .degrees(direction * focus * 4 + turn * 0.32 - 7 * nap - 6 * kick))
+        actor.rotate(by: .degrees(direction * focus * (1 - side) * 4 + side * 2 - tilt * 4 + sway * 4 + turn * 0.32 - 7 * nap - 6 * kick))
         actor.scaleBy(x: 1 / sqrt(sy) - nap * 0.035, y: sy)
         actor.translateBy(x: -512, y: -912)
         actor.fill(Self.silhouette, with: .color(ink))
@@ -104,22 +155,61 @@ struct SumiTimerCompanion: View {
             foot.fill(path, with: .color(ink))
         }
         var face = actor
-        face.translateBy(x: 500 + direction * focus * 77 + (1 - fly) * 18 - turn * 3,
-                         y: 470 - 18 * kick + read * 48 - focus * 74 + nap * 96 + turn * 2)
+        face.translateBy(x: 500 + sway * 64 - side * 101 - tilt * 18 + direction * focus * (1 - side) * 77 + (1 - fly) * 18 - turn * 3,
+                         y: 470 - 43 * curious * up + 32 * curious * down - 18 * kick + read * 48 + side * (34 + head * 36 + glance * 9) + nod * 32 + nap * 96 + turn * 2)
         face.rotate(by: .degrees((1 - fly) * 3 + turn + read * 2 - nap * 7))
         face.translateBy(x: -500, y: -360)
-        let eye = max(focus, read)
-        stroke(face, Self.smile, paper.opacity(clamp(1 - (eye + nap) * 2)), 27)
-        stroke(face, Self.sleep, paper.opacity(clamp(nap * 2 - 0.52)), 27)
-        if eye > 0 {
-            face.opacity = clamp(eye * 2 - 0.52)
-            let blink = 1 - 0.97 * pulse(t.truncatingRemainder(dividingBy: 5.7) - 4.7, 0.082)
-            face.translateBy(x: 0, y: 365 * (1 - blink))
-            face.scaleBy(x: 1, y: blink)
-            for (x, y) in [(407.0, 368.0), (577.0, 358.0)] {
-                face.fill(oval(x, y, 32, 41), with: .color(paper))
-                let dx = direction * focus * 13 + read * sin(t * 2) * 11
-                face.fill(oval(x + dx, y + 13 * (read - focus), 16, 16), with: .color(ink))
+        let eye = min(1 - nap, max(pow(side, 1.65) + attention, read))
+        if yawn > 0.01 {
+            face.fill(oval(500, 449, 17 * yawn, 25 * yawn), with: .color(paper))
+        }
+        do {
+            let close = max(pulse(phase - 3.1, 0.059), pulse(phase - 8.34, 0.069))
+            let readingBlink = pulse(t.truncatingRemainder(dividingBy: 5.7) - 4.7, 0.082)
+            let idleBlink = max(pulse(cycle - 3.96, 0.053), pulse(cycle - 9.88, 0.076))
+            let blink = 1 - 0.96 * max(quiet * close, read * readingBlink, attention * idleBlink)
+            let alert = side * (pulse(watching - 0.24, 0.13) + min(1, abs(aim - head)))
+            let angle = atan2(32 + aim * 138, 150 - 52 * aim * aim) - 0.052 + glance * 0.34
+            let scan = t.truncatingRemainder(dividingBy: 2.4)
+            let line = clamp(scan / 2.12) - clamp((scan - 2.12) / 0.28)
+            let dx = -side * 13 * cos(angle) + read * (line * 22 - 11)
+                + curious * up * 12 - peek * 12 + 1.2 * side * sin(t * 2.1)
+            let dy = 13 * read + 19 * side * sin(angle) + curious * (19 * down - 14 * up) + peek * 5 + breath * 1.6
+            for left in [true, false] {
+                let smile = max(0, 1 - eye - nap)
+                let x = left ? 407 + 7 * smile : 577 + 12 * smile
+                let y = left ? 368 + 11 * smile : 358 - 14 * smile + 10 * nap
+                var lid = face
+                lid.translateBy(x: x, y: y)
+                lid.rotate(by: .degrees(-11 * smile))
+                lid.scaleBy(x: 1, y: blink)
+                let span = 53 * smile + 49 * nap + 23.5 * eye
+                let arch = -50 * smile + 25 * nap
+                let height = (31.5 + alert * 6) * eye
+                let tangent = 26 * smile + 25 * nap + 0.5523 * span * eye
+                let corner = 7 * smile + 23 * nap
+                var path = Path()
+                path.move(to: CGPoint(x: -span, y: 0))
+                for sign in [-1.0, 1.0] {
+                    let peak = arch + sign * height
+                    let shoulder = -33 * smile + 24 * nap + sign * 0.5523 * height
+                    path.addCurve(to: CGPoint(x: 0, y: peak),
+                                  control1: CGPoint(x: sign * (span - corner), y: shoulder),
+                                  control2: CGPoint(x: sign * tangent, y: peak))
+                    path.addCurve(to: CGPoint(x: -sign * span, y: 0),
+                                  control1: CGPoint(x: -sign * tangent, y: peak),
+                                  control2: CGPoint(x: -sign * (span - corner), y: shoulder))
+                }
+                path.closeSubpath()
+                lid.fill(path, with: .color(paper))
+                stroke(lid, path, paper, 27)
+                let reveal = clamp((eye - 0.32) / 0.68)
+                guard reveal > 0 else { continue }
+                let radius = 21 + alert * 2
+                lid.translateBy(x: dx * reveal, y: arch + dy * reveal)
+                lid.scaleBy(x: 0.64 + 0.36 * reveal, y: reveal)
+                lid.fill(oval(0, 0, radius, radius), with: .color(ink))
+                lid.fill(oval(6, -7, 5 * reveal, 5 * reveal), with: .color(paper))
             }
         }
         if nap > 0 {
@@ -140,7 +230,7 @@ struct SumiTimerCompanion: View {
             var book = canvas
             book.opacity = pose == .idle ? clamp(1.2 * read - 0.2) : read
             book.translateBy(x: 512, y: 912 + 92 * (1 - read) + 4 * sin(t * 1.72))
-            book.scaleBy(x: 0.82 + 0.18 * read, y: 0.82 + 0.18 * read)
+            book.scaleBy(x: 0.32 + 0.68 * read, y: 0.82 + 0.18 * read)
             book.translateBy(x: -512, y: -912)
             book.fill(Self.openPages, with: .color(dark ? Color(white: 0.15) : .white))
             stroke(book, Self.openPages, paper, 12)
@@ -155,8 +245,10 @@ struct SumiTimerCompanion: View {
             }
         }
         var star = canvas
-        star.translateBy(x: 794 - 21 * fly, y: 258 + 13 * sin(t * 1.72) - 201 * fly)
-        let radius = 0.82 + 0.045 * sin(t * 1.72) + 0.26 * fly
+        star.translateBy(x: 794 - 21 * fly, y: 258 + 13 * breath - 201 * fly - 21 * sway)
+        let sparkle = curious * max(pulse(cycle - 2.65, 0.24), idea * pulse(j - 1.62, 0.25))
+        star.rotate(by: .degrees(13 * sparkle))
+        let radius = 0.82 + 0.045 * breath + 0.26 * fly + 0.25 * sparkle
         star.scaleBy(x: radius, y: radius)
         star.translateBy(x: -752, y: -188)
         star.fill(Self.spark, with: .color(blue.opacity(1 - tucked)))

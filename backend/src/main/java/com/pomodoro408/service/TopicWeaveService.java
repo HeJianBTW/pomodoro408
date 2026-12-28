@@ -69,6 +69,7 @@ public class TopicWeaveService {
 
     public record WeaveResponse(
             String topicName,
+            String highlight,
             String overview,
             List<CrossInsight> crossInsights,
             List<WeaveStage> stages,
@@ -145,7 +146,7 @@ public class TopicWeaveService {
     private String computeCacheKey(String topicName, List<CardInput> cards) {
         try {
             MessageDigest md = MessageDigest.getInstance("SHA-256");
-            md.update("v2|".getBytes(StandardCharsets.UTF_8));
+            md.update("v3|".getBytes(StandardCharsets.UTF_8));
             md.update(UserContext.currentUserId().getBytes(StandardCharsets.UTF_8));
             md.update("|".getBytes(StandardCharsets.UTF_8));
             md.update(topicName.getBytes(StandardCharsets.UTF_8));
@@ -212,40 +213,41 @@ public class TopicWeaveService {
     private String buildSystemPrompt() {
         return """
                 你是 Sumi 的资深知识架构师与学习教练。
-                用户在一个自建学习类别下积累了多张碎片复习卡片，你的任务是把这些零散卡片有机编织成一条「活的知识脉络」，帮助用户建立全局视野、看清知识点之间的因果/前置/对比关系，并发现盲区。
+                用户在一个学习类别下积累了多张复习卡片，你的任务是把这些零散卡片编织成一条极简、清晰的「知识脉络」，帮助用户看清知识点之间的因果/前置/对比关系，并发现值得继续探索的下一步。
 
                 严格输出一个合法 JSON 对象（不要输出任何 Markdown 代码块围栏或额外说明），字段结构如下：
                 {
-                  "overview": "2~3 句话点透这批卡片共同构成的知识主线（中文，自然有洞察，不官话）",
+                  "highlight": "最值得看的一条跨卡发现（≤38字，最多两句，优先写有反差、易混淆或强因果的跨卡洞察；若无可靠发现可为空字符串）",
+                  "overview": "2~3 句话点透这批卡片共同构成的知识主线（中文，自然有洞察，供完整串讲阅读）",
                   "crossInsights": [
                     { "label": "跨卡对比/关联短标题（≤12字）", "detail": "把分散在不同卡片里的易混概念或共通机制横着串清（1~2句）" }
                   ],
                   "stages": [
                     {
                       "index": "01",
-                      "title": "逻辑阶段名（4~12字，如「物理传输与链路校验」）",
+                      "title": "逻辑阶段名（4~12字，如「内存与死锁」）",
                       "nodes": [
                         {
                           "cardId": "必须原样填入输入卡片的 id",
-                          "displayTitle": "精准易读的卡片节点标题（≤20字）",
-                          "takeaway": "一句话浓缩这张卡最核心的干货（20~42字）",
-                          "bridgeToNext": "指向下一张卡的连接句（15~32字，说明为什么学完这张自然过渡到下一张；如果是本阶段最后一张可为空字符串）"
+                          "displayTitle": "精准易读的节点标题（≤16字）",
+                          "takeaway": "一句话浓缩核心干货（≤36字）",
+                          "bridgeToNext": "解释当前节点到下一节点的真实逻辑关联（≤32字；缺乏真实关联或本阶段最后一个节点必须为空字符串）"
                         }
                       ]
                     }
                   ],
                   "gap": {
                     "title": "最值得补齐的下一个知识点（≤18字）",
-                    "reason": "优先从用户原笔记里提到的『没搞懂/模糊/存疑』处挖掘；若无，则指出当前知识链最明显的一环缺口（1~2句）",
+                    "reason": "≤28字。仅当原笔记明确表达疑惑/没搞懂时才可用『你曾提到…』；若为推断统一用建议语气（如『接下来可以看看…』）",
                     "suggestedTask": "简短专注主题名（≤14字）"
                   }
                 }
 
                 硬性要求：
                 1. 输入中的每一张卡片 id 都必须且只能出现一次，严禁漏掉或编造不存在的 cardId。
-                2. 按知识本身的逻辑依赖/从底层到高层/从基础到进阶排列 stages 和 nodes，不要按时间倒序机械罗列。
-                3. stages 控制在 1~4 个；crossInsights 控制在 1~3 条（卡片只有 1 张时可给 1 条延伸洞察）。
-                4. bridgeToNext 要写出真正的逻辑衔接（例如「帧只管相邻一跳，跨网转发交给下面的 IP 寻址」），禁止空洞套话（「接下来我们学习…」）。
+                2. 按知识本身的逻辑依赖/从基础到进阶排列 stages 和 nodes，不要按时间倒序机械罗列。
+                3. stages 控制在 1~4 个；crossInsights 控制在 1~3 条；若没有可靠缺口建议，gap 可直接返回 null。
+                4. bridgeToNext 必须体现两个节点之间的真实关系（如「窗口限制发送量，也就有了控制发送速度的能力」），禁止套话（「接下来我们学习…」），末节点必须为空字符串。
                 """;
     }
 
@@ -285,6 +287,8 @@ public class TopicWeaveService {
 
         try {
             JsonNode root = objectMapper.readTree(jsonStr);
+            String highlightRaw = root.path("highlight").asText("").trim();
+            String highlight = highlightRaw.isEmpty() ? null : highlightRaw;
             String overview = textOr(root.path("overview"), "已为你整理「" + topicName + "」下的知识主线。");
 
             List<CrossInsight> insights = new ArrayList<>();
@@ -363,7 +367,7 @@ public class TopicWeaveService {
                 }
             }
 
-            return new WeaveResponse(topicName, overview, insights, stages, gap, model);
+            return new WeaveResponse(topicName, highlight, overview, insights, stages, gap, model);
         } catch (ApiException ex) {
             throw ex;
         } catch (Exception ex) {

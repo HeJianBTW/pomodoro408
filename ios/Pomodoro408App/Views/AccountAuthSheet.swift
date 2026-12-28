@@ -26,15 +26,7 @@ struct AccountAuthSheet: View {
                 ScrollView {
                     VStack(spacing: 22) {
                         VStack(spacing: 8) {
-                            Text("Sumı")
-                                .font(.system(size: 34, weight: .semibold, design: .serif))
-                                .italic()
-                                .overlay(alignment: .topTrailing) {
-                                    Image(systemName: "sparkle")
-                                        .font(.system(size: 11, weight: .bold))
-                                        .foregroundStyle(MonolithPalette.accent(for: colorScheme))
-                                        .offset(x: 10, y: 2)
-                                }
+                            SumiWordmarkView(size: 34)
 
                             Text("登录云端账户，开启跨设备同步与 AI 伴学")
                                 .font(.subheadline)

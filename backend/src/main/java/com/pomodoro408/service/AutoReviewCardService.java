@@ -93,6 +93,7 @@ public class AutoReviewCardService {
     private final StudySessionRepository studySessionRepository;
     private final AiUsageService aiUsageService;
 
+    private final SyncEvents events;
     private final TransactionTemplate transactions;
     private final Map<String, String> queuedNotes = new ConcurrentHashMap<>();
     private final ExecutorService executor = Executors.newFixedThreadPool(2, r -> {
@@ -111,7 +112,8 @@ public class AutoReviewCardService {
             ReviewCardRepository reviewCardRepository,
             ReviewCardService reviewCardService,
             StudySessionRepository studySessionRepository,
-            AiUsageService aiUsageService) {
+            AiUsageService aiUsageService, SyncEvents events) {
+        this.events = events;
         this.layout = layout;
         this.transactions = transactions;
         this.mapper = mapper;
@@ -133,7 +135,7 @@ public class AutoReviewCardService {
             ReviewCardService reviewCardService,
             StudySessionRepository studySessionRepository) {
         this(layout, transactions, mapper, deepSeekClient, appProperties, reviewCardRepository,
-                reviewCardService, studySessionRepository, null);
+                reviewCardService, studySessionRepository, null, new SyncEvents());
     }
 
     @PreDestroy
@@ -233,6 +235,7 @@ public class AutoReviewCardService {
 
         var saved = transactions.execute(status -> saveIfCurrent(session, html));
         saved.ifPresent(card -> {
+            events.changed();
             if (aiUsageService != null) {
                 aiUsageService.record(AiUsageService.FEATURE_AUTO_CARD, 2);
             }

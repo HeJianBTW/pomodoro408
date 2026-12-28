@@ -38,25 +38,59 @@ struct ReviewHtmlWebView: UIViewRepresentable {
         Coordinator(onScrollImmersionChanged: onScrollImmersionChanged)
     }
 
-    func makeUIView(context: Context) -> WKWebView {
+    private static let sharedProcessPool = WKProcessPool()
+    @MainActor private static var standbyWebView: TabBarAwareWKWebView?
+
+    @MainActor
+    static func warmUp(colorScheme: ColorScheme) {
+        guard standbyWebView == nil else { return }
+        let webView = createConfiguredWebView(colorScheme: colorScheme)
+        let bgHex = colorScheme == .dark ? "#111214" : "#f6f7f9"
+        webView.loadHTMLString("<!DOCTYPE html><html><body style=\"margin:0;background:\(bgHex);\"></body></html>", baseURL: nil)
+        standbyWebView = webView
+    }
+
+    @MainActor
+    private static func initialWebViewFrame() -> CGRect {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        if let bounds = scenes.first(where: { $0.activationState == .foregroundActive })?.screen.bounds
+            ?? scenes.first?.screen.bounds {
+            return bounds
+        }
+        return CGRect(x: 0, y: 0, width: 393, height: 852)
+    }
+
+    @MainActor
+    private static func createConfiguredWebView(colorScheme: ColorScheme) -> TabBarAwareWKWebView {
         let config = WKWebViewConfiguration()
+        config.processPool = Self.sharedProcessPool
         config.allowsInlineMediaPlayback = true
-        let webView = TabBarAwareWKWebView(frame: .zero, configuration: config)
-        webView.tracksTabBarScrollEdge = isActive
-        webView.navigationDelegate = context.coordinator
-        webView.scrollView.delegate = context.coordinator
-        webView.isOpaque = true
-        applyBackground(to: webView, scheme: colorScheme)
-        context.coordinator.lastColorScheme = colorScheme
+        let webView = TabBarAwareWKWebView(frame: initialWebViewFrame(), configuration: config)
+        webView.isOpaque = false
+        applyBackgroundStatic(to: webView, scheme: colorScheme)
         webView.scrollView.showsHorizontalScrollIndicator = false
         webView.scrollView.alwaysBounceHorizontal = false
         webView.scrollView.contentInsetAdjustmentBehavior = .never
         webView.layer.cornerCurve = .continuous
         webView.layer.masksToBounds = true
-        if topContentInset > 0 {
-            webView.scrollView.contentInset = UIEdgeInsets(top: topContentInset, left: 0, bottom: 0, right: 0)
-            webView.scrollView.verticalScrollIndicatorInsets = UIEdgeInsets(top: topContentInset, left: 0, bottom: 0, right: 0)
+        return webView
+    }
+
+    func makeUIView(context: Context) -> WKWebView {
+        let webView: TabBarAwareWKWebView
+        if let reused = Self.standbyWebView {
+            Self.standbyWebView = nil
+            webView = reused
+        } else {
+            webView = Self.createConfiguredWebView(colorScheme: colorScheme)
         }
+        webView.tracksTabBarScrollEdge = isActive
+        webView.navigationDelegate = context.coordinator
+        webView.scrollView.delegate = context.coordinator
+        applyBackground(to: webView, scheme: colorScheme)
+        context.coordinator.lastColorScheme = colorScheme
+        webView.scrollView.contentInset = UIEdgeInsets(top: topContentInset, left: 0, bottom: 0, right: 0)
+        webView.scrollView.verticalScrollIndicatorInsets = UIEdgeInsets(top: topContentInset, left: 0, bottom: 0, right: 0)
         return webView
     }
 
@@ -123,10 +157,26 @@ struct ReviewHtmlWebView: UIViewRepresentable {
     static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
         if let awareWebView = webView as? TabBarAwareWKWebView {
             awareWebView.unbindFromTabBarIfOwned()
+            awareWebView.tracksTabBarScrollEdge = false
+            awareWebView.navigationDelegate = nil
+            awareWebView.scrollView.delegate = nil
+            awareWebView.stopLoading()
+            if Self.standbyWebView == nil {
+                awareWebView.scrollView.contentInset = .zero
+                awareWebView.scrollView.verticalScrollIndicatorInsets = .zero
+                awareWebView.scrollView.setContentOffset(.zero, animated: false)
+                awareWebView.loadHTMLString("", baseURL: nil)
+                Self.standbyWebView = awareWebView
+            }
         }
     }
 
     private func applyBackground(to webView: WKWebView, scheme: ColorScheme) {
+        Self.applyBackgroundStatic(to: webView, scheme: scheme)
+    }
+
+    @MainActor
+    private static func applyBackgroundStatic(to webView: WKWebView, scheme: ColorScheme) {
         let bgColor = scheme == .dark
             ? UIColor(red: 17.0 / 255.0, green: 18.0 / 255.0, blue: 20.0 / 255.0, alpha: 1)
             : UIColor(red: 246.0 / 255.0, green: 247.0 / 255.0, blue: 249.0 / 255.0, alpha: 1)
@@ -512,18 +562,28 @@ struct ReviewReaderSheet: View {
     let title: String
     let rawNote: String?
     let reviewHtml: String?
+    let documentId: String?
     let isReviewCard: Bool
     let isInitiallyReviewed: Bool
     @Environment(AppCoordinator.self) private var coordinator
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showRaw = false
+    @State private var isHtmlReady = false
+    @State private var htmlLoadFailed = false
+    @State private var showSpinner = false
 
     init(card: LocalReviewCard) {
         id = card.id
         title = card.title
         rawNote = card.rawNote
         reviewHtml = card.reviewHtml
+        if let html = card.reviewHtml, !html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            documentId = ReviewHtmlWebView.documentId(contentId: card.id, html: html)
+        } else {
+            documentId = nil
+        }
         isReviewCard = true
         isInitiallyReviewed = (card.reviewStatus == .REVIEWED)
     }
@@ -533,6 +593,11 @@ struct ReviewReaderSheet: View {
         title = session.reviewDisplayTitle
         rawNote = session.note
         reviewHtml = session.reviewHtml
+        if let html = session.reviewHtml, !html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            documentId = ReviewHtmlWebView.documentId(contentId: session.id, html: html)
+        } else {
+            documentId = nil
+        }
         isReviewCard = false
         isInitiallyReviewed = (session.reviewStatus == .REVIEWED)
     }
@@ -550,20 +615,39 @@ struct ReviewReaderSheet: View {
         NavigationStack {
             ZStack {
                 MonolithCanvasBackground()
-                if showRaw {
+                if showRaw || htmlLoadFailed {
                     ScrollView {
                         Text(fallbackText)
                             .font(.body)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(18)
                     }
-                } else if let html = reviewHtml,
-                          !html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                } else if let html = reviewHtml, let documentId {
                     ReviewHtmlWebView(
-                        documentId: ReviewHtmlWebView.documentId(contentId: id, html: html),
+                        documentId: documentId,
                         html: html,
-                        colorScheme: colorScheme
+                        colorScheme: colorScheme,
+                        isActive: false,
+                        onLoadStateChanged: { _, state in
+                            switch state {
+                            case .loading:
+                                break
+                            case .ready:
+                                isHtmlReady = true
+                                showSpinner = false
+                            case .failed:
+                                htmlLoadFailed = true
+                                showSpinner = false
+                            }
+                        }
                     )
+                    .opacity(isHtmlReady ? 1 : 0)
+                    .animation(reduceMotion ? .easeInOut(duration: 0.12) : .easeOut(duration: 0.14), value: isHtmlReady)
+
+                    if showSpinner && !isHtmlReady {
+                        ProgressView()
+                            .controlSize(.regular)
+                    }
                 } else {
                     ScrollView {
                         Text(fallbackText)
@@ -571,6 +655,13 @@ struct ReviewReaderSheet: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(18)
                     }
+                }
+            }
+            .task(id: documentId) {
+                guard documentId != nil, !isHtmlReady else { return }
+                try? await Task.sleep(for: .milliseconds(180))
+                if !isHtmlReady && !htmlLoadFailed && !showRaw {
+                    showSpinner = true
                 }
             }
             .navigationTitle(title)

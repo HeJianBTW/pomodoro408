@@ -17,12 +17,6 @@ struct TimerTabView: View {
     )
     private var sessions: [LocalStudySession]
 
-    @Query(filter: #Predicate<LocalStudySession> { $0.syncStateRaw == "PENDING" })
-    private var pendingSessions: [LocalStudySession]
-
-    @Query(filter: #Predicate<LocalStudyTask> { $0.syncStateRaw == "PENDING" })
-    private var pendingTasks: [LocalStudyTask]
-
     @Query(filter: #Predicate<LocalReviewCard> { $0.deletedAt == nil && $0.reviewStatusRaw != "REVIEWED" })
     private var pendingReviewCards: [LocalReviewCard]
 
@@ -42,10 +36,14 @@ struct TimerTabView: View {
     @State private var summarySeconds = 0
     @State private var celebrationBannerText: String?
     @State private var celebrationTask: Task<Void, Never>?
+    @State private var makingCard = false
     @State private var jump = Date.distantPast
     @State private var look = Date.distantPast
+    @State private var wordmarkHarvestPulse = Date.distantPast
     @State private var direction = 0.0
-    @State private var isScrollingPills = false
+    private let wheelLift: CGFloat = 114
+    @State private var rolling = false
+    @State private var gaze = 0.0
     @State private var isPokingSumi = false
     @State private var savedDuration: Int?
 
@@ -75,14 +73,8 @@ struct TimerTabView: View {
                     .padding(.horizontal, 22)
                     .padding(.top, 10)
 
-                upgradedTaskChipsRow
-                    .padding(.top, 14)
-                    .opacity(timer == nil ? 1 : 0)
-                    .disabled(timer != nil)
-                    .accessibilityHidden(timer != nil)
-
                 GeometryReader { sumiGeo in
-                    SumiTimerCompanion(pose: pose, jump: jump, look: look, direction: direction, isTracking: isScrollingPills)
+                    SumiTimerCompanion(pose: pose, jump: jump, look: look, direction: direction, isTracking: rolling, gaze: gaze, makingCard: makingCard)
                         .scaleEffect(
                             x: isPokingSumi && !reduceMotion ? 1.055 : 1.0,
                             y: isPokingSumi && !reduceMotion ? 0.915 : 1.0,
@@ -111,13 +103,20 @@ struct TimerTabView: View {
                                     guard isPokingSumi else { return }
                                     isPokingSumi = false
                                     if timer == nil, Date().timeIntervalSince(jump) > 0.65 {
+                                        makingCard = false
                                         jump = Date()
                                     }
                                 }
                         )
                 }
                 .frame(maxWidth: 276, maxHeight: 310)
-                .allowsHitTesting(timer == nil)
+                .scaleEffect(rolling && !reduceMotion ? 0.76 : 1)
+                .rotationEffect(.degrees(rolling && !reduceMotion ? -8 - gaze * 3 : 0))
+                .animation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.76), value: gaze)
+                .offset(x: rolling ? 99 : 0, y: timer != nil ? 0 : (rolling ? 191 - wheelLift + (reduceMotion ? 0 : gaze * 4) : 56))
+                .animation(reduceMotion ? nil : .spring(response: 0.31, dampingFraction: 0.77), value: gaze)
+                .animation(reduceMotion ? nil : .spring(response: 0.57, dampingFraction: 0.78), value: rolling)
+                .allowsHitTesting(timer == nil && !rolling)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("和 Sumi 互动")
                 .accessibilityAddTraits(.isButton)
@@ -132,8 +131,19 @@ struct TimerTabView: View {
                     }
                 }
                 .padding(.horizontal, 22)
+                .zIndex(2)
+                .background {
+                    if rolling {
+                        Color.clear.frame(width: 1200, height: 2400).contentShape(Rectangle())
+                            .onTapGesture {
+                                withAnimation(reduceMotion ? nil : .spring(response: 0.45, dampingFraction: 0.87)) { rolling = false }
+                            }
+                    }
+                }
 
                 bottomQuickDock
+                    .opacity(rolling ? 0 : 1)
+                    .allowsHitTesting(!rolling)
                     .padding(.vertical, 20)
                     .opacity(timer == nil ? 1 : 0)
                     .disabled(timer != nil)
@@ -165,6 +175,7 @@ struct TimerTabView: View {
                 if let seconds = savedDuration {
                     savedDuration = nil
                     jump = Date()
+                    wordmarkHarvestPulse = Date()
                     showSaveCelebration(seconds: seconds)
                 }
             }) {
@@ -188,6 +199,8 @@ struct TimerTabView: View {
                             summaryNote = ""
                             summaryError = nil
                             showSummarySheet = false
+                            makingCard = coordinator.autoGenerateReviewCards && coordinator.isCloudConfigured
+                                && (!images.isEmpty || noteToSave?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
                             savedDuration = summarySeconds
                         }
                     },
@@ -226,180 +239,23 @@ struct TimerTabView: View {
                     .foregroundStyle(.secondary)
             }
             Spacer()
-            HStack(spacing: 6) {
-                syncDotButton
-                Button {
-                    coordinator.isSettingsPresented = true
-                } label: {
-                    Image(systemName: "gearshape")
-                        .font(.system(size: 17, weight: .medium))
-                        .foregroundStyle(.primary)
-                        .frame(width: 44, height: 44)
-                        .monolithGlassCircle(interactive: true)
-                }
-                .buttonStyle(MonolithPressButtonStyle())
-                .monolithZoomSource(id: "settingsGear", in: timerZoomNamespace)
-                .accessibilityLabel("设置")
+            Button {
+                coordinator.isSettingsPresented = true
+            } label: {
+                Image(systemName: "gearshape")
+                    .font(.system(size: 17, weight: .medium))
+                    .foregroundStyle(.primary)
+                    .frame(width: 44, height: 44)
+                    .monolithGlassCircle(interactive: true)
             }
+            .buttonStyle(MonolithPressButtonStyle())
+            .monolithZoomSource(id: "settingsGear", in: timerZoomNamespace)
+            .accessibilityLabel("设置")
         }
     }
 
     private var sumiWordmark: some View {
-        let sparkColor = Color(red: 0.52, green: 0.78, blue: 0.97)
-        return HStack(alignment: .firstTextBaseline, spacing: 0) {
-            Text("Sum")
-                .font(.system(size: 35, weight: .semibold, design: .serif).italic())
-                .tracking(-0.5)
-            Text("ı")
-                .font(.system(size: 35, weight: .semibold, design: .serif).italic())
-                .overlay(alignment: .top) {
-                    Canvas { ctx, size in
-                        var c = ctx
-                        let s = min(size.width, size.height) / 192.0
-                        c.translateBy(x: size.width / 2, y: size.height / 2)
-                        c.scaleBy(x: s, y: s)
-                        c.translateBy(x: -752, y: -188)
-                        c.fill(SumiTimerCompanion.spark, with: .color(sparkColor))
-                    }
-                    .frame(width: 11, height: 11)
-                    .offset(x: 3.5, y: 2.5)
-                }
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Sumi")
-    }
-
-    private var upgradedTaskChipsRow: some View {
-        let accent = MonolithPalette.accent(for: colorScheme)
-        let idleFill = colorScheme == .dark ? Color.white.opacity(0.05) : Color.black.opacity(0.04)
-        let activeFill = accent.opacity(colorScheme == .dark ? 0.16 : 0.12)
-        let activeBorder = accent.opacity(colorScheme == .dark ? 0.42 : 0.36)
-
-        return HStack(spacing: 8) {
-            GeometryReader { bounds in
-                ScrollViewReader { proxy in
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            ForEach(coordinator.customTasks, id: \.self) { task in
-                                let isSelected = (activeTaskDisplayName == task)
-                                Button {
-                                    guard coordinator.activeTimer == nil else { return }
-                                    let feedback = UISelectionFeedbackGenerator()
-                                    feedback.selectionChanged()
-                                    look = Date()
-                                    celebrationBannerText = nil
-                                    withAnimation(MonolithMotion.pillSpring(reduceMotion: reduceMotion)) {
-                                        coordinator.selectTask(task)
-                                        proxy.scrollTo(task, anchor: .center)
-                                    }
-                                } label: {
-                                    HStack(spacing: 6) {
-                                        if isSelected {
-                                            Circle()
-                                                .fill(accent)
-                                                .frame(width: 6, height: 6)
-                                                .transition(.scale.combined(with: .opacity))
-                                        }
-                                        Text(task)
-                                            .font(.subheadline.weight(isSelected ? .semibold : .medium))
-                                            .foregroundStyle(isSelected ? .primary : .secondary)
-                                    }
-                                    .padding(.horizontal, 14)
-                                    .frame(minHeight: 36)
-                                    .background {
-                                        Capsule()
-                                            .fill(idleFill)
-                                            .overlay {
-                                                if isSelected {
-                                                    Capsule()
-                                                        .fill(activeFill)
-                                                        .overlay {
-                                                            Capsule().strokeBorder(activeBorder, lineWidth: 0.9)
-                                                        }
-                                                        .modifier(ConditionalMatchedGeometry(id: "task", namespace: taskSelection, enabled: !reduceMotion))
-                                                }
-                                            }
-                                    }
-                                    .frame(minWidth: 44, minHeight: 44)
-                                    .contentShape(Rectangle())
-                                }
-                                .id(task)
-                                .buttonStyle(MonolithPressButtonStyle())
-                                .simultaneousGesture(SpatialTapGesture(coordinateSpace: .named("subjects")).onEnded { tap in
-                                    direction = Double(tap.location.x / max(1, bounds.size.width) * 2 - 1)
-                                })
-                                .contextMenu {
-                                    if coordinator.activeTimer == nil {
-                                        Button {
-                                            taskEditorMode = .rename(task)
-                                        } label: {
-                                            Label("重命名", systemImage: "pencil")
-                                        }
-                                        if coordinator.customTasks.count > 1 {
-                                            Button(role: .destructive) {
-                                                coordinator.removeCustomTask(task)
-                                            } label: {
-                                                Label("删除「\(task)」", systemImage: "trash")
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    .contentMargins(.leading, 22, for: .scrollContent)
-                    .contentMargins(.trailing, 18, for: .scrollContent)
-                    .modifier(HorizontalScrollGazeModifier(
-                        onScrollingChanged: { active in
-                            guard coordinator.activeTimer == nil else {
-                                isScrollingPills = false
-                                return
-                            }
-                            isScrollingPills = active
-                        },
-                        onNormalizedProgress: { progress in
-                            guard coordinator.activeTimer == nil, isScrollingPills else { return }
-                            let target = (progress * 2.0 - 1.0) * 0.72
-                            direction = min(0.75, max(-0.75, target))
-                        }
-                    ))
-                    .onAppear {
-                        proxy.scrollTo(coordinator.selectedTaskName, anchor: .center)
-                    }
-                    .onChange(of: coordinator.selectedTaskName) { _, newTask in
-                        withAnimation(MonolithMotion.pillSpring(reduceMotion: reduceMotion)) {
-                            proxy.scrollTo(newTask, anchor: .center)
-                        }
-                    }
-                    .mask(
-                        HStack(spacing: 0) {
-                            LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing)
-                                .frame(width: 14)
-                            Color.black
-                            LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
-                                .frame(width: 24)
-                        }
-                    )
-                    .coordinateSpace(name: "subjects")
-                }
-            }
-            .frame(height: 44)
-
-            Button {
-                taskEditorMode = .create
-            } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(.primary)
-                    .frame(width: 36, height: 36)
-                    .monolithGlassCircle(interactive: true)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(MonolithPressButtonStyle())
-            .padding(.trailing, 16)
-            .accessibilityLabel("新建任务")
-        }
+        SumiWordmarkView(size: 35, harvestTrigger: wordmarkHarvestPulse)
     }
 
     @ViewBuilder
@@ -463,27 +319,31 @@ struct TimerTabView: View {
     private func startStage(byTask: [String: Int]) -> some View {
         let taskSeconds = byTask[coordinator.selectedTaskName] ?? 0
 
-        VStack(spacing: 7) {
-            Text(celebrationBannerText ?? coordinator.selectedTaskName)
-                .font(.title.bold())
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.55)
-                .contentTransition(.numericText())
-
-            Text(
-                celebrationBannerText == nil
-                    ? (taskSeconds > 0
-                        ? "本任务今日 " + MonolithDurationFormatter.compactChinese(seconds: taskSeconds)
-                        : "今天的第一次专注")
-                    : coordinator.selectedTaskName
-            )
-            .font(.subheadline)
-            .monospacedDigit()
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
+        VStack(spacing: 4) {
+            Color.clear.frame(height: 48)
+                .overlay {
+                    if let celebrationBannerText {
+                        Text(celebrationBannerText).font(.title2.bold())
+                    } else {
+                        TaskRoller(tasks: coordinator.customTasks, current: coordinator.selectedTaskName,
+                                   open: $rolling, gaze: $gaze, lift: wheelLift) { name in
+                            coordinator.selectTask(name)
+                        } create: {
+                            rolling = false
+                            taskEditorMode = .create
+                        }
+                    }
+                }
+                .coordinateSpace(name: "taskAnchor")
+                .zIndex(3)
+            Text(celebrationBannerText != nil ? coordinator.selectedTaskName :
+                    (taskSeconds > 0 ? "今日已专注 " + MonolithDurationFormatter.compactChinese(seconds: taskSeconds)
+                     : (byTask.isEmpty ? "今天的第一次专注" : "今天还没开始这项任务")))
+                .font(.subheadline).foregroundStyle(.secondary)
+                .opacity(rolling ? 0 : 1).allowsHitTesting(false)
         }
-        .frame(height: 88)
+        .frame(height: 100, alignment: .top)
+        .zIndex(2)
 
         Button {
             celebrationBannerText = nil
@@ -497,6 +357,8 @@ struct TimerTabView: View {
         }
         .buttonStyle(MonolithPressButtonStyle())
         .accessibilityLabel("开始专注 " + coordinator.selectedTaskName)
+        .opacity(rolling ? 0 : 1)
+        .allowsHitTesting(!rolling)
     }
 
     @ViewBuilder
@@ -579,78 +441,6 @@ struct TimerTabView: View {
         .minimumScaleFactor(0.7)
         .buttonStyle(MonolithPressButtonStyle())
         .frame(height: 44)
-    }
-
-    private var syncDotButton: some View {
-        Button {
-            if !coordinator.isCloudConfigured {
-                coordinator.isAuthSheetPresented = true
-            } else {
-                Task { await coordinator.syncNow(silent: false) }
-            }
-        } label: {
-            Group {
-                if coordinator.isSyncing {
-                    ProgressView()
-                        .controlSize(.small)
-                } else {
-                    Image(systemName: syncIndicatorSymbol)
-                        .font(.system(size: 16, weight: .medium))
-                        .foregroundStyle(syncIndicatorColor)
-                }
-            }
-            .frame(width: 44, height: 44)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(MonolithPressButtonStyle())
-        .accessibilityLabel("同步状态")
-        .accessibilityValue(syncIndicatorAccessibilityValue)
-    }
-
-    private var pendingUploadCount: Int {
-        pendingSessions.count + pendingTasks.count
-    }
-
-    private var syncIndicatorSymbol: String {
-        if !coordinator.isCloudConfigured {
-            return "icloud.slash"
-        }
-        if case .failed = coordinator.autoSyncState {
-            return "exclamationmark.icloud"
-        }
-        if pendingUploadCount > 0 {
-            return "arrow.triangle.2.circlepath.icloud"
-        }
-        return "checkmark.icloud"
-    }
-
-    private var syncIndicatorAccessibilityValue: String {
-        if coordinator.isSyncing {
-            return "正在同步"
-        }
-        if !coordinator.isCloudConfigured {
-            return "未配置云端同步"
-        }
-        if case .failed = coordinator.autoSyncState {
-            return "同步异常，轻点重试"
-        }
-        if pendingUploadCount > 0 {
-            return "有 \(pendingUploadCount) 条记录待上传"
-        }
-        return "已同步到云端"
-    }
-
-    private var syncIndicatorColor: Color {
-        if !coordinator.isCloudConfigured {
-            return Color.gray.opacity(0.45)
-        }
-        if case .failed = coordinator.autoSyncState {
-            return .red
-        }
-        if pendingUploadCount > 0 {
-            return MonolithPalette.warmAmber
-        }
-        return MonolithPalette.accent(for: colorScheme)
     }
 
     private func showSaveCelebration(seconds: Int) {
@@ -1187,6 +977,73 @@ private struct TaskTitlePopover: View {
             feedback.selectionChanged()
             errorMessage = nil
             onDismiss()
+        }
+    }
+}
+
+struct SumiWordmarkView: View {
+    var size: CGFloat = 35
+    var harvestTrigger: Date = .distantPast
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isHarvestPulsing = false
+
+    private var inkStarColor: Color {
+        colorScheme == .dark
+            ? Color(red: 0.60, green: 0.76, blue: 0.88)
+            : Color(red: 0.40, green: 0.60, blue: 0.75)
+    }
+
+    var body: some View {
+        let scale = size / 35.0
+        HStack(alignment: .firstTextBaseline, spacing: 1.5 * scale) {
+            Text("Sum")
+                .font(.system(size: size, weight: .medium, design: .serif).italic())
+                .tracking(-0.6 * scale)
+            ZStack(alignment: .topLeading) {
+                Path { p in
+                    p.move(to: CGPoint(x: 1.6, y: 11.4))
+                    p.addQuadCurve(to: CGPoint(x: 8.9, y: 9.8), control: CGPoint(x: 6.5, y: 11.0))
+                    p.addLine(to: CGPoint(x: 9.35, y: 10.25))
+                    p.addLine(to: CGPoint(x: 6.4, y: 23.45))
+                    p.addCurve(to: CGPoint(x: 9.35, y: 24.15), control1: CGPoint(x: 5.95, y: 25.6), control2: CGPoint(x: 7.5, y: 25.9))
+                    p.addLine(to: CGPoint(x: 9.8, y: 25.15))
+                    p.addCurve(to: CGPoint(x: 1.65, y: 23.7), control1: CGPoint(x: 6.8, y: 28.45), control2: CGPoint(x: 0.55, y: 28.95))
+                    p.addLine(to: CGPoint(x: 3.85, y: 13.95))
+                    p.addQuadCurve(to: CGPoint(x: 1.4, y: 12.55), control: CGPoint(x: 4.2, y: 12.6))
+                    p.closeSubpath()
+                }
+                .fill(Color.primary)
+                Path { p in
+                    p.move(to: CGPoint(x: 9.2, y: 0.6))
+                    p.addQuadCurve(to: CGPoint(x: 12.35, y: 4.35), control: CGPoint(x: 9.3, y: 3.8))
+                    p.addQuadCurve(to: CGPoint(x: 7.45, y: 8.7), control: CGPoint(x: 8.8, y: 5.1))
+                    p.addQuadCurve(to: CGPoint(x: 4.15, y: 4.95), control: CGPoint(x: 7.3, y: 5.55))
+                    p.addQuadCurve(to: CGPoint(x: 9.2, y: 0.6), control: CGPoint(x: 7.7, y: 4.05))
+                    p.closeSubpath()
+                }
+                .fill(isHarvestPulsing ? inkStarColor : Color.primary)
+                .scaleEffect(isHarvestPulsing && !reduceMotion ? 1.12 : 1, anchor: UnitPoint(x: 0.75, y: 0.17))
+            }
+            .frame(width: 11, height: 28)
+            .scaleEffect(scale, anchor: .topLeading)
+            .frame(width: 11 * scale, height: 28 * scale, alignment: .topLeading)
+            .alignmentGuide(.firstTextBaseline) { _ in 27 * scale }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Sumi")
+        .onChange(of: harvestTrigger) { _, newValue in
+            guard newValue != .distantPast else { return }
+            withAnimation(reduceMotion ? .easeInOut(duration: 0.18) : .spring(response: 0.26, dampingFraction: 0.68)) {
+                isHarvestPulsing = true
+            }
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(320))
+                withAnimation(reduceMotion ? .easeOut(duration: 0.22) : .easeOut(duration: 0.30)) {
+                    isHarvestPulsing = false
+                }
+            }
         }
     }
 }

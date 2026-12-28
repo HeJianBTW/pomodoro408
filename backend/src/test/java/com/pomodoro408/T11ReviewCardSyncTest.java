@@ -57,6 +57,29 @@ class T11ReviewCardSyncTest {
     private org.springframework.jdbc.core.simple.JdbcClient jdbc;
     private final HttpClient client = HttpClient.newHttpClient();
 
+    @Autowired
+    private com.pomodoro408.service.SyncEvents events;
+
+    @Test
+    @org.junit.jupiter.api.Timeout(12)
+    void syncNotificationsAreAuthenticatedAndScoped() throws Exception {
+        var request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/api/v1/sync/events"));
+        assertThat(client.send(request.build(), HttpResponse.BodyHandlers.discarding()).statusCode()).isEqualTo(401);
+        var stream = client.send(request.header("Authorization", "Bearer test-secret-token").build(),
+                HttpResponse.BodyHandlers.ofLines());
+        try (var lines = stream.body()) {
+            var it = lines.filter(line -> !line.isBlank()).iterator();
+            assertThat(it.next()).isEqualTo("data:ready");
+            com.pomodoro408.security.UserContext.runAs("different-user", events::changed);
+            events.heartbeat();
+            assertThat(it.next()).isEqualTo(":keepalive");
+            events.changed();
+            String line;
+            do { line = it.next(); } while (line.startsWith(":"));
+            assertThat(line).isEqualTo("data:changed");
+        }
+    }
+
     private HttpResponse<String> post(String json) throws Exception {
         var request = HttpRequest.newBuilder().uri(URI.create("http://localhost:" + port + "/api/v1/sync"))
                 .header("Authorization", "Bearer test-secret-token")
