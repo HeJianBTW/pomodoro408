@@ -135,15 +135,18 @@ final class AppCoordinator {
         self.syncEngine = SyncEngine(transport: transport, store: store)
 
         let savedTasks = UserDefaults.standard.stringArray(forKey: Self.customTasksKey) ?? []
-        let initialTasks = savedTasks.isEmpty ? CustomTaskResolver.defaultPresetTasks : savedTasks
-        self.customTasks = initialTasks
+        self.customTasks = savedTasks
         self.autoGenerateReviewCards = (UserDefaults.standard.object(forKey: Self.autoGenerateCardsKey) as? Bool) ?? true
 
-        let savedTaskName = UserDefaults.standard.string(forKey: Self.lastTaskNameKey)?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let resolvedTaskName = (savedTaskName?.isEmpty == false)
-            ? savedTaskName!
-            : (initialTasks.first ?? "VibeCoding")
+        let savedTaskName = UserDefaults.standard.stringArray(forKey: Self.customTasksKey) != nil
+            ? UserDefaults.standard.string(forKey: Self.lastTaskNameKey)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            : nil
+        let resolvedTaskName: String = {
+            if let savedTaskName, !savedTaskName.isEmpty, savedTasks.contains(savedTaskName) {
+                return savedTaskName
+            }
+            return savedTasks.first ?? ""
+        }()
         self.selectedTaskName = resolvedTaskName
 
         let savedSubject = UserDefaults.standard.string(forKey: Self.lastSubjectKey)

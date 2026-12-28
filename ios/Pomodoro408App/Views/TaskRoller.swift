@@ -145,11 +145,13 @@ struct TaskRoller: View {
     let tasks: [String]
     let current: String
     @Binding var open: Bool
+    @Binding var isDirectDragging: Bool
     @Binding var gaze: Double
     @Binding var previewTask: String
     let stageHeight: CGFloat
     let choose: (String) -> Void
 
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduced
     @State private var engine = TaskRollerEngine()
     @State private var dragOrigin: Double?
@@ -248,6 +250,7 @@ struct TaskRoller: View {
         if !open {
             engine.syncIdlePosition(selectedIndex)
             previewTask = current
+            isDirectDragging = false
             withAnimation(openMotion) { open = true }
             return
         }
@@ -278,6 +281,8 @@ struct TaskRoller: View {
                     guard abs(v.translation.height) >= abs(v.translation.width) * 0.75 else { return }
                     if !open {
                         engine.syncIdlePosition(selectedIndex)
+                        // Keep roller anchored in-place under the user's finger while dragging directly
+                        isDirectDragging = true
                         withAnimation(openMotion) { open = true }
                     }
                     engine.beginDrag()
@@ -305,6 +310,9 @@ struct TaskRoller: View {
             .onEnded { v in
                 guard dragOrigin != nil else { return }
                 dragOrigin = nil
+                if isDirectDragging {
+                    withAnimation(openMotion) { isDirectDragging = false }
+                }
                 let velocitySteps = max(-18.0, min(18.0, -Double(v.velocity.height) / stepPitch))
                 let projected = engine.position + velocitySteps * 0.16
                 settleTo(projected.rounded(), velocitySteps: velocitySteps, closeAfter: false)
@@ -352,16 +360,18 @@ struct TaskRoller: View {
             ForEach(-3...3, id: \.self) { slot in
                 slotRow(slot)
             }
-
-            HStack(spacing: 7) {
-                Text(current).font(.system(size: 25, weight: .semibold)).lineLimit(1).hidden()
-                Image(systemName: "chevron.up.chevron.down")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.secondary)
-            }
-            .opacity(open ? 0 : 1)
-            .offset(x: 10)
         }
+        .background {
+            if !open {
+                // Soft, icon-free subtle capsule in collapsed state; fades out cleanly on open
+                Capsule()
+                    .fill((colorScheme == .dark ? Color.white : Color.black).opacity(colorScheme == .dark ? 0.08 : 0.045))
+                    .frame(height: 44)
+                    .padding(.horizontal, 18)
+                    .transition(.opacity)
+            }
+        }
+        .animation(reduced ? .easeInOut(duration: 0.1) : .easeOut(duration: 0.11), value: open)
         .frame(width: open ? 276 : 248, height: open ? stageHeight : 48)
         .mask {
             if open {
@@ -406,12 +416,16 @@ struct TaskRoller: View {
             // Recover cleanly if system cancels the drag without calling onEnded
             if !active, dragOrigin != nil {
                 dragOrigin = nil
+                if isDirectDragging {
+                    withAnimation(openMotion) { isDirectDragging = false }
+                }
                 settleTo(engine.position.rounded(), velocitySteps: 0, closeAfter: false)
             }
         }
         .onChange(of: open) { _, isOpen in
             if !isOpen {
                 dragOrigin = nil
+                isDirectDragging = false
                 let finalTarget = engine.commitImmediately()
                 gaze = 0
                 commitSelection(at: finalTarget)
@@ -419,6 +433,7 @@ struct TaskRoller: View {
         }
         .onDisappear {
             dragOrigin = nil
+            isDirectDragging = false
             engine.stop()
             gaze = 0
         }

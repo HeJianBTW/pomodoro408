@@ -42,6 +42,7 @@ struct TimerTabView: View {
     @State private var wordmarkHarvestPulse = Date.distantPast
     @State private var direction = 0.0
     @State private var rolling = false
+    @State private var isDirectDraggingRoller = false
     @State private var gaze = 0.0
     @State private var previewTaskName = ""
     @State private var isPokingSumi = false
@@ -94,9 +95,19 @@ struct TimerTabView: View {
                         .accessibilityHidden(true)
                 } else {
                     GeometryReader { stageGeo in
+                        let hasTasks = !coordinator.customTasks.isEmpty
                         let stageHeight = min(388, max(280, stageGeo.size.height - 16))
                         let collapsedTaskY = min(146, max(112, stageGeo.size.height * 0.30))
                         let taskSeconds = today.byTask[coordinator.selectedTaskName] ?? 0
+                        let rollerY: CGFloat = {
+                            if !rolling { return collapsedTaskY }
+                            // While directly dragging from collapsed state, stay anchored at finger height
+                            return isDirectDraggingRoller ? collapsedTaskY : 0
+                        }()
+                        let rollerX: CGFloat = {
+                            if !rolling { return 0 }
+                            return isDirectDraggingRoller ? -48 : -74
+                        }()
 
                         ZStack {
                             if rolling {
@@ -123,41 +134,50 @@ struct TimerTabView: View {
                                 .accessibilityLabel("和 Sumi 互动")
                                 .accessibilityAddTraits(.isButton)
 
-                            Group {
-                                if let celebrationBannerText {
-                                    Text(celebrationBannerText)
-                                        .font(.title2.bold())
-                                        .frame(height: 48)
-                                } else {
-                                    TaskRoller(
-                                        tasks: coordinator.customTasks,
-                                        current: coordinator.selectedTaskName,
-                                        open: $rolling,
-                                        gaze: $gaze,
-                                        previewTask: $previewTaskName,
-                                        stageHeight: stageHeight
-                                    ) { name in
-                                        coordinator.selectTask(name)
+                            if hasTasks {
+                                Group {
+                                    if let celebrationBannerText {
+                                        Text(celebrationBannerText)
+                                            .font(.title2.bold())
+                                            .frame(height: 48)
+                                    } else {
+                                        TaskRoller(
+                                            tasks: coordinator.customTasks,
+                                            current: coordinator.selectedTaskName,
+                                            open: $rolling,
+                                            isDirectDragging: $isDirectDraggingRoller,
+                                            gaze: $gaze,
+                                            previewTask: $previewTaskName,
+                                            stageHeight: stageHeight
+                                        ) { name in
+                                            coordinator.selectTask(name)
+                                        }
                                     }
                                 }
-                            }
-                            .overlay(alignment: .bottom) {
-                                Text(celebrationBannerText != nil ? coordinator.selectedTaskName :
-                                        (taskSeconds > 0 ? "今日已专注 " + MonolithDurationFormatter.compactChinese(seconds: taskSeconds)
-                                         : (today.byTask.isEmpty ? "今天的第一次专注" : "今天还没开始这项任务")))
+                                .overlay(alignment: .bottom) {
+                                    Text(celebrationBannerText != nil ? coordinator.selectedTaskName :
+                                            (taskSeconds > 0 ? "今日已专注 " + MonolithDurationFormatter.compactChinese(seconds: taskSeconds)
+                                             : (today.byTask.isEmpty ? "今天的第一次专注" : "今天还没开始这项任务")))
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                        .offset(y: 30)
+                                        .opacity(rolling ? 0 : 1)
+                                        .animation(reduceMotion ? .easeInOut(duration: 0.1) : .easeOut(duration: 0.12), value: rolling)
+                                        .allowsHitTesting(false)
+                                }
+                                .offset(x: rollerX, y: rollerY)
+                                .animation(reduceMotion ? .easeInOut(duration: 0.15) : .spring(response: 0.46, dampingFraction: 0.82), value: rolling)
+                                .animation(reduceMotion ? .easeInOut(duration: 0.15) : .spring(response: 0.46, dampingFraction: 0.82), value: isDirectDraggingRoller)
+                                .zIndex(2)
+                            } else {
+                                Text("创建一个任务，和 Sumi 开始第一次专注")
                                     .font(.subheadline)
                                     .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                                    .offset(y: 26)
-                                    .opacity(rolling ? 0 : 1)
+                                    .multilineTextAlignment(.center)
+                                    .offset(y: collapsedTaskY)
                                     .allowsHitTesting(false)
                             }
-                            .offset(
-                                x: rolling ? -74 : 0,
-                                y: rolling ? 0 : collapsedTaskY
-                            )
-                            .animation(reduceMotion ? .easeInOut(duration: 0.15) : .spring(response: 0.46, dampingFraction: 0.82), value: rolling)
-                            .zIndex(2)
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .coordinateSpace(name: "taskAnchor")
@@ -165,30 +185,46 @@ struct TimerTabView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .zIndex(2)
 
-                    Button {
-                        celebrationBannerText = nil
-                        let targetTask = (rolling && !previewTaskName.isEmpty) ? previewTaskName : coordinator.selectedTaskName
-                        if targetTask != coordinator.selectedTaskName {
-                            coordinator.selectTask(targetTask)
+                    if coordinator.customTasks.isEmpty {
+                        Button {
+                            taskEditorMode = .create
+                        } label: {
+                            Label("创建第一个任务", systemImage: "plus")
+                                .imageScale(.small)
+                                .frame(maxWidth: 214)
+                                .timerButton(primary: true)
                         }
-                        if rolling {
-                            withAnimation(reduceMotion ? .easeInOut(duration: 0.15) : .spring(response: 0.38, dampingFraction: 0.86)) {
-                                rolling = false
+                        .buttonStyle(MonolithPressButtonStyle())
+                        .accessibilityLabel("创建第一个任务")
+                        .padding(.horizontal, 22)
+                        .padding(.top, 8)
+                        .zIndex(3)
+                    } else {
+                        Button {
+                            celebrationBannerText = nil
+                            let targetTask = (rolling && !previewTaskName.isEmpty) ? previewTaskName : coordinator.selectedTaskName
+                            if targetTask != coordinator.selectedTaskName {
+                                coordinator.selectTask(targetTask)
                             }
+                            if rolling {
+                                withAnimation(reduceMotion ? .easeInOut(duration: 0.15) : .spring(response: 0.38, dampingFraction: 0.86)) {
+                                    rolling = false
+                                }
+                            }
+                            coordinator.startStopwatch(taskName: targetTask)
+                        } label: {
+                            Label("开始专注", systemImage: "play.fill")
+                                .imageScale(.small)
+                                .frame(maxWidth: 202)
+                                .timerButton(primary: true)
+                                .modifier(ConditionalMatchedGeometry(id: "primaryTimerAction", namespace: timerControlNamespace, enabled: !reduceMotion))
                         }
-                        coordinator.startStopwatch(taskName: targetTask)
-                    } label: {
-                        Label("开始专注", systemImage: "play.fill")
-                            .imageScale(.small)
-                            .frame(maxWidth: 202)
-                            .timerButton(primary: true)
-                            .modifier(ConditionalMatchedGeometry(id: "primaryTimerAction", namespace: timerControlNamespace, enabled: !reduceMotion))
+                        .buttonStyle(MonolithPressButtonStyle())
+                        .accessibilityLabel("开始专注 " + coordinator.selectedTaskName)
+                        .padding(.horizontal, 22)
+                        .padding(.top, 8)
+                        .zIndex(3)
                     }
-                    .buttonStyle(MonolithPressButtonStyle())
-                    .accessibilityLabel("开始专注 " + coordinator.selectedTaskName)
-                    .padding(.horizontal, 22)
-                    .padding(.top, 8)
-                    .zIndex(3)
 
                     bottomQuickDock
                         .opacity(rolling ? 0 : 1)
