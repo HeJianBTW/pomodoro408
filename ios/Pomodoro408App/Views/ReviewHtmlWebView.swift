@@ -65,6 +65,12 @@ struct ReviewHtmlWebView: UIViewRepresentable {
         let config = WKWebViewConfiguration()
         config.processPool = Self.sharedProcessPool
         config.allowsInlineMediaPlayback = true
+        let recallScript = WKUserScript(
+            source: RecallBlurAssets.userScriptSource,
+            injectionTime: .atDocumentEnd,
+            forMainFrameOnly: true
+        )
+        config.userContentController.addUserScript(recallScript)
         let webView = TabBarAwareWKWebView(frame: initialWebViewFrame(), configuration: config)
         webView.isOpaque = false
         applyBackgroundStatic(to: webView, scheme: colorScheme)
@@ -87,6 +93,10 @@ struct ReviewHtmlWebView: UIViewRepresentable {
         webView.tracksTabBarScrollEdge = isActive
         webView.navigationDelegate = context.coordinator
         webView.scrollView.delegate = context.coordinator
+        let ucc = webView.configuration.userContentController
+        ucc.removeScriptMessageHandler(forName: RecallBlurAssets.messageHandlerName)
+        ucc.add(WeakRecallMessageHandler(delegate: context.coordinator), name: RecallBlurAssets.messageHandlerName)
+        context.coordinator.attach(webView: webView, colorScheme: colorScheme)
         applyBackground(to: webView, scheme: colorScheme)
         context.coordinator.lastColorScheme = colorScheme
         webView.scrollView.contentInset = UIEdgeInsets(top: topContentInset, left: 0, bottom: 0, right: 0)
@@ -142,6 +152,7 @@ struct ReviewHtmlWebView: UIViewRepresentable {
         if coordinator.lastColorScheme != colorScheme {
             coordinator.lastColorScheme = colorScheme
             applyBackground(to: webView, scheme: colorScheme)
+            coordinator.updatePullHeaderAppearance(colorScheme: colorScheme)
         }
 
         guard let documentId else { return }
@@ -155,12 +166,14 @@ struct ReviewHtmlWebView: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
+        webView.configuration.userContentController.removeScriptMessageHandler(forName: RecallBlurAssets.messageHandlerName)
         if let awareWebView = webView as? TabBarAwareWKWebView {
             awareWebView.unbindFromTabBarIfOwned()
             awareWebView.tracksTabBarScrollEdge = false
             awareWebView.navigationDelegate = nil
             awareWebView.scrollView.delegate = nil
             awareWebView.stopLoading()
+            awareWebView.recallPullHeader.update(progress: 0, armed: false, hasBlurredItems: true)
             if Self.standbyWebView == nil {
                 awareWebView.scrollView.contentInset = .zero
                 awareWebView.scrollView.verticalScrollIndicatorInsets = .zero
@@ -237,6 +250,7 @@ struct ReviewHtmlWebView: UIViewRepresentable {
           margin: 12px 0 !important;
         }
         svg { max-width: 100% !important; height: auto !important; }
+        \(RecallBlurAssets.css(isDark: isDark))
         </style>
         """
 
@@ -248,7 +262,7 @@ struct ReviewHtmlWebView: UIViewRepresentable {
         return "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"UTF-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\(headInject)</head><body>\(rawHtml)</body></html>"
     }
 
-    final class Coordinator: NSObject, WKNavigationDelegate, UIScrollViewDelegate {
+    final class Coordinator: NSObject, WKNavigationDelegate, UIScrollViewDelegate, WKScriptMessageHandler {
         private(set) var lastLoadedKey: String?
         var lastColorScheme: ColorScheme?
         var wasActive = false
@@ -259,12 +273,35 @@ struct ReviewHtmlWebView: UIViewRepresentable {
         private var lastOffsetY: CGFloat = 0
         private var isImmersive = false
 
+        private weak var attachedWebView: TabBarAwareWKWebView?
+        private let haptics = RecallPullHaptics()
+        private var recallTotalCount = 0
+        private var recallHiddenCount = 0
+        private var lastPullStep = 0
+        private var isPullArmed = false
+        private let pullSteps = 8
+
         init(onScrollImmersionChanged: ((Bool) -> Void)?) {
             self.onScrollImmersionChanged = onScrollImmersionChanged
         }
 
+        @MainActor
+        fileprivate func attach(webView: TabBarAwareWKWebView, colorScheme: ColorScheme) {
+            attachedWebView = webView
+            webView.recallPullHeader.configure(colorScheme: colorScheme, hasBlurredItems: recallHiddenCount > 0)
+            webView.recallPullHeader.update(progress: 0, armed: false, hasBlurredItems: recallHiddenCount > 0)
+        }
+
+        @MainActor
+        func updatePullHeaderAppearance(colorScheme: ColorScheme) {
+            attachedWebView?.recallPullHeader.configure(colorScheme: colorScheme, hasBlurredItems: recallHiddenCount > 0)
+        }
+
         func resetScrollTracking() {
             lastOffsetY = 0
+            lastPullStep = 0
+            isPullArmed = false
+            attachedWebView?.recallPullHeader.update(progress: 0, armed: false, hasBlurredItems: recallHiddenCount > 0)
             if isImmersive {
                 isImmersive = false
                 DispatchQueue.main.async { [weak self] in
@@ -273,9 +310,60 @@ struct ReviewHtmlWebView: UIViewRepresentable {
             }
         }
 
+        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            guard message.name == RecallBlurAssets.messageHandlerName,
+                  let body = message.body as? [String: Any] else { return }
+            let type = body["type"] as? String ?? ""
+            let hidden = body["hiddenCount"] as? Int ?? 0
+            let total = body["totalCount"] as? Int ?? 0
+            recallHiddenCount = hidden
+            recallTotalCount = total
+            if let scheme = lastColorScheme {
+                attachedWebView?.recallPullHeader.configure(colorScheme: scheme, hasBlurredItems: hidden > 0)
+            }
+            if type == "tap" {
+                haptics.playSingleRevealTick()
+            }
+        }
+
+        func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+            guard recallTotalCount > 0 else { return }
+            haptics.prepare()
+        }
+
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
-            guard scrollView.isScrollEnabled, let onScrollImmersionChanged else { return }
+            guard scrollView.isScrollEnabled else { return }
             let y = scrollView.contentOffset.y + scrollView.contentInset.top
+
+            // Top pull-to-toggle recall blur (Threads-style stepped haptics + Sumi progressive fill)
+            if recallTotalCount > 0, let header = attachedWebView?.recallPullHeader {
+                let pull = max(0, -y)
+                if pull > 2 {
+                    let progress = min(max((pull - 10) / 68.0, 0), 1)
+                    if scrollView.isDragging {
+                        let step = Int(floor(progress * CGFloat(pullSteps)))
+                        if step > lastPullStep && step < pullSteps {
+                            haptics.playStepTick(step: step, totalSteps: pullSteps)
+                        }
+                        if step >= pullSteps && !isPullArmed {
+                            isPullArmed = true
+                            haptics.playThresholdLock()
+                        } else if progress < 0.85 && isPullArmed {
+                            isPullArmed = false
+                        }
+                        lastPullStep = step
+                    }
+                    header.update(progress: progress, armed: isPullArmed, hasBlurredItems: recallHiddenCount > 0)
+                } else {
+                    if lastPullStep != 0 || isPullArmed {
+                        lastPullStep = 0
+                        isPullArmed = false
+                    }
+                    header.update(progress: 0, armed: false, hasBlurredItems: recallHiddenCount > 0)
+                }
+            }
+
+            guard let onScrollImmersionChanged else { return }
             let delta = y - lastOffsetY
             lastOffsetY = y
 
@@ -294,6 +382,18 @@ struct ReviewHtmlWebView: UIViewRepresentable {
                 isImmersive = false
                 onScrollImmersionChanged(false)
             }
+        }
+
+        func scrollViewWillEndDragging(
+            _ scrollView: UIScrollView,
+            withVelocity velocity: CGPoint,
+            targetContentOffset: UnsafeMutablePointer<CGPoint>
+        ) {
+            guard isPullArmed, recallTotalCount > 0, let webView = attachedWebView else { return }
+            isPullArmed = false
+            lastPullStep = 0
+            haptics.playCommitConfirm()
+            webView.evaluateJavaScript("window.__sumiRecallToggleAll && window.__sumiRecallToggleAll()")
         }
 
         func webView(
@@ -380,6 +480,25 @@ struct ReviewHtmlWebView: UIViewRepresentable {
 private final class TabBarAwareWKWebView: WKWebView {
     var tracksTabBarScrollEdge = false
     private weak var boundViewController: UIViewController?
+    let recallPullHeader = RecallPullHeaderView()
+
+    override init(frame: CGRect, configuration: WKWebViewConfiguration) {
+        super.init(frame: frame, configuration: configuration)
+        scrollView.addSubview(recallPullHeader)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let h = RecallPullHeaderView.preferredHeight
+        let targetFrame = CGRect(x: 0, y: -h, width: scrollView.bounds.width, height: h)
+        if recallPullHeader.frame != targetFrame {
+            recallPullHeader.frame = targetFrame
+        }
+    }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
